@@ -47,14 +47,6 @@ export interface ConnectionProfile {
 
 export type CliAccess = "off" | "allowed" | "ask";
 
-/** A query from the `1client` command waiting for Allow or Deny. */
-export interface ApprovalRequest {
-  id: string;
-  connection: string;
-  database: string;
-  sql: string;
-}
-
 /** One saved secret of a connection, for the show-password button. */
 export type SecretField = { kind: "db" } | { kind: "hopPassword"; hopId: string } | { kind: "hopPassphrase"; hopId: string };
 

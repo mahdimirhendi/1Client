@@ -1,7 +1,6 @@
 import { useEffect } from "react";
 import { useCanvases } from "./canvases";
 import { CanvasSheet } from "./components/CanvasSheet";
-import { approvalAsked, approvalClosed, CliApproval } from "./components/CliApproval";
 import { ConfirmWrite } from "./components/ConfirmWrite";
 import { ContextMenuHost } from "./components/ContextMenu";
 import { diagramCommand } from "./components/Diagram";
@@ -11,7 +10,7 @@ import { SaveQuerySheet } from "./components/SaveQuerySheet";
 import { ToastHost } from "./components/Toast";
 import { Welcome } from "./components/Welcome";
 import { Workspace } from "./components/Workspace";
-import { onApprovals, onLinksPending, onMenu, onReconnected } from "./api";
+import { onLinksPending, onMenu, onReconnected } from "./api";
 import { showToast } from "./lib/toast";
 import { editorCommand, focusEditor, runActive } from "./components/QueryEditor";
 import { useResultsView } from "./components/Results";
@@ -44,13 +43,6 @@ export default function App() {
       const conn = useApp.getState().conns.find((c) => c.id === id);
       if (conn) showToast(`Reconnected to ${conn.profile.name}`);
     }).then((f) => (stop = f));
-    return () => stop?.();
-  }, []);
-
-  // Queries from the 1client command waiting for Allow or Deny.
-  useEffect(() => {
-    let stop: (() => void) | undefined;
-    onApprovals(approvalAsked, approvalClosed).then((f) => (stop = f));
     return () => stop?.();
   }, []);
 
@@ -207,7 +199,6 @@ export default function App() {
       {saveSheet && <SaveQuerySheet sheet={saveSheet} />}
       {canvasSheet && <CanvasSheet key={canvasSheet.mode === "edit" ? canvasSheet.canvasId : "new"} sheet={canvasSheet} />}
       <ConfirmWrite />
-      <CliApproval />
       <ContextMenuHost />
       <ToastHost />
     </>

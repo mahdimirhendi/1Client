@@ -8,7 +8,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use oneclient_core::{CliAccess, ConnectionProfile, HistoryEntry, ResultSet, Session};
+use oneclient_core::{CliAccess, ConnectionProfile, Engine, HistoryEntry, ResultSet, Session, TableInfo};
 use tauri::{AppHandle, Manager};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
@@ -57,10 +57,8 @@ pub fn start(app: AppHandle) {
                 pruning.state::<AppState>().cli.prune().await;
             }
         });
-        let asking = app.clone();
-        let approve: Arc<Approve> = Arc::new(move |connection, database, sql| {
-            Box::pin(approve::ask(asking.clone(), connection, database, sql))
-        });
+        let approve: Arc<Approve> =
+            Arc::new(|connection, database, sql| Box::pin(approve::ask(connection, database, sql)));
         loop {
             match listener.accept().await {
                 Ok((stream, _)) => {
@@ -129,14 +127,25 @@ async fn handle(
     match request {
         Request::List => Ok(Reply::Connections(listed(state).await)),
         Request::Databases { connection } => {
-            let profile = find(state, &connection).await?;
-            let session = session(state, &profile, None, out).await?;
+            let (profile, database) = find(state, &connection).await?;
+            let session = session(state, &profile, database, out).await?;
             Ok(Reply::Databases(session.databases().await.map_err(|e| e.to_string())?))
         }
+        Request::Tables { connection } => {
+            let (profile, database) = find(state, &connection).await?;
+            let session = session(state, &profile, database, out).await?;
+            let tables = session.introspect().await.map_err(|e| e.to_string())?;
+            // MySQL lists every database it can see; keep the one asked for, as the sidebar does.
+            let only = session.info().database;
+            let shown =
+                tables.iter().filter(|t| profile.engine != Engine::Mysql || only.is_empty() || t.schema == only);
+            Ok(Reply::Tables(shown.map(table_json).collect()))
+        }
         Request::Query { connection, database, sql } => {
-            let profile = find(state, &connection).await?;
+            let (profile, named) = find(state, &connection).await?;
+            let database = database.or(named);
             if profile.cli == CliAccess::Ask {
-                let _ = send(out, &Reply::Status("Waiting for your approval in 1Client…".into())).await;
+                let _ = send(out, &Reply::Status("Waiting for Touch ID or your password…".into())).await;
                 let target = database.clone().unwrap_or_else(|| profile.database.clone());
                 if !approve(profile.name.clone(), target, sql.clone()).await {
                     return Err("Not approved, so the query did not run.".into());
@@ -188,17 +197,50 @@ async fn listed(state: &AppState) -> Vec<Listed> {
         .collect()
 }
 
-/// A saved connection by name (any case) or id, if it is open to the command line.
-async fn find(state: &AppState, name: &str) -> Result<ConnectionProfile, String> {
+/// A table for the command line: `{"table": "schema.name", "columns": [...]}`, with `"view": true`
+/// for views, and per column its name, type, whether it takes NULL, and only where they apply
+/// `"primaryKey": true` and the `"references"` of a foreign key.
+fn table_json(t: &TableInfo) -> serde_json::Value {
+    let columns: Vec<_> = t
+        .columns
+        .iter()
+        .map(|c| {
+            let mut column = serde_json::json!({ "name": c.name, "type": c.data_type, "nullable": c.nullable });
+            if c.primary_key {
+                column["primaryKey"] = true.into();
+            }
+            if let Some(target) = &c.references {
+                column["references"] = target.clone().into();
+            }
+            column
+        })
+        .collect();
+    let mut table = serde_json::json!({ "table": format!("{}.{}", t.schema, t.name), "columns": columns });
+    if t.kind == "view" {
+        table["view"] = true.into();
+    }
+    table
+}
+
+/// A saved connection by name (any case) or id, if it is open to the command line, and the database
+/// named after a slash (`shop/warehouse`), if any.
+async fn find(state: &AppState, target: &str) -> Result<(ConnectionProfile, Option<String>), String> {
     let store = state.store.lock().await;
-    let found = store.list().iter().find(|p| p.name.eq_ignore_ascii_case(name) || p.id.to_string() == name);
+    let named =
+        |name: &str| store.list().iter().find(|p| p.name.eq_ignore_ascii_case(name) || p.id.to_string() == name);
+    // A name with a slash in it is still a name.
+    let (found, name, database) = match (named(target), target.split_once('/')) {
+        (Some(p), _) => (Some(p), target, None),
+        (None, Some((name, database))) => (named(name), name, Some(database.to_string())),
+        (None, None) => (None, target, None),
+    };
     match found {
         None => Err(format!("There is no connection named “{name}”. `1client list` shows the ones you can use.")),
         Some(p) if p.cli == CliAccess::Off => Err(format!(
             "“{}” is closed to the command line. To open it, edit the connection in 1Client and set Command line to Allowed or Ask each time.",
             p.name
         )),
-        Some(p) => Ok(p.clone()),
+        Some(p) => Ok((p.clone(), database)),
     }
 }
 
@@ -314,7 +356,7 @@ mod tests {
         state.store.lock().await.upsert(p.clone()).unwrap();
 
         let replies = ask(&state, r#"{"cmd":"query","connection":"prod","sql":"DELETE FROM orders"}"#, &no).await;
-        assert!(matches!(&replies[0], Reply::Status(s) if s.contains("approval")), "{replies:?}");
+        assert!(matches!(&replies[0], Reply::Status(s) if s.contains("Touch ID")), "{replies:?}");
         assert!(error(&replies).contains("Not approved"));
         assert!(state.cli.0.lock().await.is_empty(), "no session was opened");
         assert!(state.queries.lock().await.history(p.id).is_empty(), "nothing ran");
@@ -397,8 +439,7 @@ mod tests {
         let Some(Reply::Results { results, .. }) = again.last() else { panic!("{again:?}") };
         assert_eq!(results, &[serde_json::json!([{"n": "2"}]), serde_json::json!({"rowCount": 0})]);
 
-        let other =
-            r#"{"cmd":"query","connection":"pg","database":"postgres","sql":"SELECT current_database() AS db"}"#;
+        let other = r#"{"cmd":"query","connection":"pg/postgres","sql":"SELECT current_database() AS db"}"#;
         let Some(Reply::Results { results, .. }) = ask(&state, other, &yes).await.pop() else { panic!() };
         assert_eq!(results, vec![serde_json::json!([{"db": "postgres"}])]);
         assert_eq!(state.cli.0.lock().await.len(), 2, "one session per database");
@@ -409,8 +450,24 @@ mod tests {
         };
         assert!(names.contains(&db.to_string()) && names.contains(&"postgres".to_string()));
 
+        // Tables with their columns, keys and references.
+        let make = r#"{"cmd":"query","connection":"pg","sql":"CREATE TABLE oc_cli_t (id int PRIMARY KEY, parent int REFERENCES oc_cli_t(id))"}"#;
+        ask(&state, make, &yes).await;
+        let Some(Reply::Tables(tables)) = ask(&state, r#"{"cmd":"tables","connection":"pg"}"#, &yes).await.pop() else {
+            panic!()
+        };
+        ask(&state, r#"{"cmd":"query","connection":"pg","sql":"DROP TABLE oc_cli_t"}"#, &yes).await;
+        let table = tables.iter().find(|t| t["table"] == "public.oc_cli_t").expect("the new table");
+        assert_eq!(
+            table["columns"],
+            serde_json::json!([
+                { "name": "id", "type": "integer", "nullable": false, "primaryKey": true },
+                { "name": "parent", "type": "integer", "nullable": true, "references": "public.oc_cli_t.id" }
+            ])
+        );
+
         let history = state.queries.lock().await.history(p.id);
-        assert_eq!(history.len(), 3);
+        assert_eq!(history.len(), 5);
         assert!(history.iter().all(|e| e.from_cli));
         std::fs::remove_dir_all(dir).ok();
     }

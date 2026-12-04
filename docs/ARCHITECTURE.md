@@ -113,13 +113,17 @@ by a command-line tool.
   chooses a path.
 - **Command line.** `1client` is the app's own executable, started through a link of that name
   (`src-tauri/src/cli/`). It holds no secrets: it sends one JSON request per connection to a Unix
-  socket in the app's data folder (`cli.sock`, mode `600`) and prints the answer. The app looks up
+  socket in the app's data folder (`cli.sock`, mode `600`) and prints the answer: the connections, a
+  server's databases, a database's tables (the sidebar's introspection, as compact JSON), or the
+  result of SQL; `name/database` picks another database on the server. The app looks up
   the saved connection, refuses it unless its *Command line* setting allows it, and runs the SQL in a
   session it keeps per connection and database for ten idle minutes. A connection set to *Ask each
-  time* waits for the person at the Mac: since macOS lets no app take the focus by itself, and shows
-  Touch ID prompts only for the app in front, the window comes forward above other apps with the
-  query, and Allow (which brings the app to the front) is confirmed with LocalAuthentication's device
-  owner check (Touch ID, or the password). A command that goes away withdraws its request. Results
+  time* waits for the person at the Mac, with LocalAuthentication's device owner check (Touch ID, or
+  the password) naming the connection and showing the query. macOS shows that prompt for an app only
+  while it is in front, and lets no app come to the front by itself, but a plain process can show it
+  any time: so for each query the app runs a copy of its executable as one (`--confirm`), which shows
+  the prompt and exits with the answer. A command that goes away ends that process, and the prompt
+  with it. Results
   become JSON in `ResultSet::to_json`, typed by column type. When the app isn't running, the command
   starts it with `--background`, which leaves the window hidden until the Dock icon is clicked.
 - **Links.** `oneclient://open?url=…` and plain database URLs open a temporary connection, kept in

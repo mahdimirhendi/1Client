@@ -193,16 +193,19 @@ suggestion list as you type.
 
 ## Command line
 
-`1client` runs SQL on your saved connections from a terminal, for scripts and quick checks, and prints
-the result as JSON. Install it once with **1Client › Install Command Line Tool…**, which adds
-`/usr/local/bin/1client` (macOS may ask for your password).
+`1client` runs SQL on your saved connections from a terminal and prints the result as JSON, for you,
+your scripts and your AI agents. It never sees a password: it asks the running 1Client, which connects
+with what it has saved (1Password references and SSH hops included). Install it once with
+**1Client › Install Command Line Tool…**, which adds `/usr/local/bin/1client` (macOS may ask for your
+password).
 
 ```sh
 1client                                   # pick a connection and a database, then type SQL
-1client list                              # the connections you can use, as JSON
+1client list                              # the connections you can use
 1client databases shop                    # the databases on its server
+1client tables shop                       # tables and views, with columns, keys and references
 1client query shop "SELECT id, email FROM customers LIMIT 2"
-1client query shop --db analytics < report.sql
+1client query shop/analytics < report.sql # another database on the same server
 ```
 
 ```json
@@ -210,20 +213,24 @@ the result as JSON. Install it once with **1Client › Install Command Line Tool
 ```
 
 A connection can be used only when you open it to the command line: edit it and set **Command line**
-to *Allowed*, or *Ask each time*. With *Ask each time*, 1Client shows each query and runs it only after
-you click Allow and confirm with Touch ID, or your Mac password where there is no Touch ID. New
-connections start *Off*. *Read-only session* applies to the command line too; *Ask before running
-writes* is for the app.
+to *Allowed*, or *Ask each time*. With *Ask each time*, every query waits for you to confirm it with
+Touch ID, or your Mac password where there is no Touch ID, in a prompt that shows the connection and
+the query. New connections start *Off*. *Read-only session* applies to the command line too; *Ask
+before running writes* is for the app. Queries from the command line are kept in the connection's
+history, marked *command line*. If the app isn't running, `1client` starts it in the background.
 
-The command never sees a password: it asks the running app, which connects with what it has saved
-(1Password references and SSH hops included) and keeps the connection open for the next query. If the
-app isn't running, `1client` starts it in the background. Queries from the command line are kept in
-the connection's history, marked *command line*.
+`1client help` is the complete manual: the commands, the JSON they print, and the exit codes.
 
-Results are arrays of rows keyed by column name; a statement without rows gives `{"rowCount": n}`,
-and several statements give one result each. Numbers, booleans and JSON columns keep their type when
-the server reports it (PostgreSQL does for a single statement); decimals stay strings, so no digit is
-lost.
+### Use it from an AI agent
+
+Give your agent this one instruction, and it can find your databases, read their tables and run
+queries without ever handling a password:
+
+> To work with my databases, use the `1client` command in the terminal. Run `1client help` first; it
+> explains everything. Never ask me for database passwords.
+
+Set the connections it may use to *Ask each time* to approve each of its queries with Touch ID, and
+turn on *Read-only session* where it should only read.
 
 ## Open a database from another app
 

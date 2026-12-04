@@ -11,19 +11,37 @@ use tokio::net::UnixStream;
 
 use super::{socket_path, Listed, Reply, Request, APP_ID};
 
-const USAGE: &str = "\
-Run SQL on your 1Client connections and get JSON back. Passwords, SSH tunnels and approvals
-stay in 1Client; only connections opened to the command line in 1Client can be used.
+/// The whole manual: short enough to hand to an AI agent as is.
+const USAGE: &str = r#"1client runs SQL on the databases saved in 1Client and prints JSON. 1Client keeps the
+passwords, SSH tunnels and approvals, so this command never needs them. It can use only the
+connections opened to the command line in 1Client.
 
-Usage:
-  1client                                 pick a connection and a database, then type SQL
-  1client list                            the connections you can use, as JSON
-  1client databases <connection>          the databases on a connection's server, as JSON
-  1client query <connection> [--db <database>] [<sql>]
-                                          run SQL (or SQL read from stdin) and print the result
+Commands (each prints JSON):
+  1client list                       the connections you can use: name, engine, environment,
+                                     database (the default one), ask (true: queries need approval)
+  1client databases <connection>     the databases on that connection's server
+  1client tables <target>            the tables and views, each with its columns: name, type,
+                                     nullable, and primaryKey or references where they apply
+  1client query <target> "<sql>"     run SQL; with no "<sql>", it is read from stdin
+  1client                            for people: pick a connection and a database, then type SQL
 
-A result is a JSON array of rows, or {\"rowCount\": n} for a statement without rows; several
-statements give an array with one result each.";
+<target> is a connection name, or <connection>/<database> for another database on its server.
+
+A statement that returns rows gives an array of objects keyed by column name; any other gives
+{"rowCount": n}; several statements give an array with one result each. Numbers, booleans and
+JSON keep their type, decimals are strings. At most 10000 rows come back (a note on stderr says
+so), so use LIMIT.
+
+On a connection with "ask": true, each query waits until the person at the Mac confirms it with
+Touch ID or their password. If they decline, nothing runs.
+
+Exit codes: 0 done, 1 failed (the reason is on stderr), 2 wrong usage.
+
+Examples:
+  1client list
+  1client tables shop
+  1client query shop "SELECT id, email FROM customers ORDER BY id LIMIT 5"
+  1client query shop/warehouse "SELECT count(*) FROM stock_items""#;
 
 enum Failure {
     Usage(String),
@@ -47,7 +65,7 @@ pub fn main() -> i32 {
         }
         Ok(None) => 0,
         Err(Failure::Usage(message)) => {
-            eprintln!("1client: {message}\n\n{USAGE}");
+            eprintln!("1client: {message} `1client help` explains how to use it.");
             2
         }
         Err(Failure::Error(message)) => {
@@ -65,29 +83,26 @@ async fn run(args: &[String], socket: &Path) -> Result<Option<String>, Failure> 
         Some("help" | "-h" | "--help") => Ok(Some(USAGE.into())),
         Some("list") => Ok(Some(json(&connections(socket).await?))),
         Some("databases") => {
-            let connection = args.get(1).ok_or_else(|| usage("Which connection? 1client list shows them."))?;
+            let connection = args.get(1).ok_or_else(|| usage("Which connection?"))?;
             Ok(Some(json(&databases(socket, connection).await?)))
         }
-        Some("query") => {
-            let connection = args.get(1).ok_or_else(|| usage("Which connection? 1client list shows them."))?;
-            let (mut database, mut words) = (None, Vec::new());
-            let mut rest = args[2..].iter();
-            while let Some(arg) = rest.next() {
-                match arg.as_str() {
-                    "--db" | "-d" => {
-                        database = Some(rest.next().ok_or_else(|| usage("--db needs a database name."))?.clone())
-                    }
-                    _ => words.push(arg.as_str()),
-                }
+        Some("tables") => {
+            let target = args.get(1).ok_or_else(|| usage("Which connection?"))?;
+            match request(socket, &Request::Tables { connection: target.clone() }).await? {
+                Reply::Tables(tables) => Ok(Some(json(&tables))),
+                other => Err(unexpected(other)),
             }
-            let mut sql = words.join(" ");
+        }
+        Some("query") => {
+            let target = args.get(1).ok_or_else(|| usage("Which connection?"))?;
+            let mut sql = args[2..].join(" ");
             if sql.trim().is_empty() && !std::io::stdin().is_terminal() {
                 sql = std::io::read_to_string(std::io::stdin())?;
             }
             if sql.trim().is_empty() {
                 return Err(usage("What SQL? Pass it after the connection, or pipe it in."));
             }
-            Ok(Some(query(socket, connection, database, sql).await?))
+            Ok(Some(query(socket, target, None, sql).await?))
         }
         Some(other) => Err(usage(&format!("There is no command “{other}”."))),
     }
@@ -322,7 +337,7 @@ mod tests {
             notes: vec![],
         }])
         .await;
-        let out = run(&args(&["query", "shop", "--db", "other", "SELECT 1; UPDATE t SET x = 1"]), &socket).await;
+        let out = run(&args(&["query", "shop/other", "SELECT 1; UPDATE t SET x = 1"]), &socket).await;
         assert_eq!(out.ok().flatten().unwrap(), r#"[[{"n":1}],{"rowCount":2}]"#);
     }
 
@@ -359,5 +374,17 @@ mod tests {
 
         let socket = app(vec![Reply::Databases(vec!["a".into(), "b".into()])]).await;
         assert_eq!(run(&args(&["databases", "shop"]), &socket).await.ok().flatten().unwrap(), r#"["a","b"]"#);
+    }
+
+    #[tokio::test]
+    async fn tables() {
+        let table = serde_json::json!({ "table": "public.orders", "columns": [{ "name": "id", "type": "bigint", "nullable": false, "primaryKey": true }] });
+        let socket = app(vec![Reply::Tables(vec![table])]).await;
+        assert_eq!(
+            run(&args(&["tables", "shop"]), &socket).await.ok().flatten().unwrap(),
+            r#"[{"table":"public.orders","columns":[{"name":"id","type":"bigint","nullable":false,"primaryKey":true}]}]"#
+        );
+        let (usage, _) = failure(run(&args(&["tables"]), &socket).await);
+        assert!(usage);
     }
 }

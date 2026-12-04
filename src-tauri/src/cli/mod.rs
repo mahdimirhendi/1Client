@@ -17,7 +17,8 @@ use serde::{Deserialize, Serialize};
 /// The app's bundle identifier, used to start it when it isn't running.
 pub const APP_ID: &str = "app.oneclient.desktop";
 
-/// One request per connection to the socket, as a line of JSON.
+/// One request per connection to the socket, as a line of JSON. A `connection` is a saved
+/// connection's name (any case) or id, or `name/database` for another database on its server.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "camelCase")]
 pub enum Request {
@@ -25,6 +26,8 @@ pub enum Request {
     List,
     /// The databases on a connection's server.
     Databases { connection: String },
+    /// The tables and views of a database, with their columns.
+    Tables { connection: String },
     /// Run SQL, in `database` or the connection's own.
     Query { connection: String, database: Option<String>, sql: String },
 }
@@ -37,6 +40,7 @@ pub enum Reply {
     Status(String),
     Connections(Vec<Listed>),
     Databases(Vec<String>),
+    Tables(Vec<serde_json::Value>),
     /// One JSON value per statement, and notes such as rows left out.
     Results {
         results: Vec<serde_json::Value>,

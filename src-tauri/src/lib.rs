@@ -40,8 +40,6 @@ struct AppState {
     startup_problems: std::sync::Mutex<Vec<String>>,
     /// Sessions the `1client` command opened.
     cli: cli::server::CliSessions,
-    /// Command-line queries waiting for the person at the Mac.
-    approvals: cli::approve::Approvals,
 }
 
 /// What the window gets for each received link. Never contains the password.
@@ -75,7 +73,6 @@ impl AppState {
             last_link: Default::default(),
             startup_problems: std::sync::Mutex::new(startup_problems),
             cli: Default::default(),
-            approvals: Default::default(),
         })
     }
 
@@ -258,13 +255,6 @@ async fn list_databases(
 ) -> CmdResult<Vec<String>> {
     let merged = state.secrets.merged(&profile, &secrets.unwrap_or_default()).await?;
     Session::list_databases(&profile, &merged).await
-}
-
-/// The window's answer to a query from the command line. Allow is confirmed with Touch ID or the
-/// Mac password; returns whether it was allowed.
-#[tauri::command]
-async fn answer_approval(app: AppHandle, id: Uuid, allow: bool) -> bool {
-    cli::approve::answer(&app, id, allow).await
 }
 
 /// The server's key changed and the user confirmed it was expected: forget the old key, keep the new one.
@@ -572,7 +562,6 @@ pub fn run() {
             reveal_secret,
             test_connection,
             list_databases,
-            answer_approval,
             replace_host_key,
             open_session,
             session_databases,

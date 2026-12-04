@@ -2,7 +2,6 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { mockInvoke } from "./mock";
 import type {
   AppError,
-  ApprovalRequest,
   Canvas,
   ConnectionProfile,
   EnvironmentDef,
@@ -46,8 +45,6 @@ export const api = {
   /** The databases the server offers, connecting with the form's values (the Browse button). */
   listDatabases: (profile: ConnectionProfile, secrets?: SecretsInput) =>
     call<string[]>("list_databases", { profile, secrets }),
-  /** Allow or deny a query from the 1client command; Allow is confirmed with Touch ID or the Mac password. */
-  answerApproval: (id: string, allow: boolean) => call<boolean>("answer_approval", { id, allow }),
   /** The server's SSH key changed and the user confirmed it: remove the old key (ssh-keygen -R), keep this one. */
   replaceHostKey: (host: string, port: number, key: string) => call<void>("replace_host_key", { host, port, key }),
   openSession: (profileId: string) => call<SessionInfo>("open_session", { profileId }),
@@ -101,17 +98,6 @@ export async function onReconnected(handler: (sessionId: string) => void): Promi
   if (!isTauri()) return () => {};
   const { listen } = await import("@tauri-apps/api/event");
   return listen<string>("reconnected", (e) => handler(e.payload));
-}
-
-/** A query from the 1client command needs an answer (`asked`), or no longer does (`closed`). */
-export async function onApprovals(asked: (r: ApprovalRequest) => void, closed: (id: string) => void): Promise<() => void> {
-  if (!isTauri()) return () => {};
-  const { listen } = await import("@tauri-apps/api/event");
-  const stops = await Promise.all([
-    listen<ApprovalRequest>("cli-approval", (e) => asked(e.payload)),
-    listen<string>("cli-approval-closed", (e) => closed(e.payload)),
-  ]);
-  return () => stops.forEach((stop) => stop());
 }
 
 /** Menu bar items (macOS) arrive as their id: "new-connection", "run-all", "appearance:dark", ... */
