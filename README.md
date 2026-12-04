@@ -75,6 +75,11 @@ connection is tagged with its environment so you always know where you are.
   what changed.
 - Export a canvas as PNG or SVG.
 
+**Command line**
+- [`1client`](#command-line) runs SQL on your saved connections from a terminal and prints JSON.
+  Passwords, SSH tunnels and approvals stay in the app. Each connection is Off, Allowed, or asks for
+  Touch ID (or your Mac password) before every query.
+
 **Stay safe**
 - Environment tags (Local, Staging, Production, or your own) with colors on every connection tab.
 - *Ask before running writes* shows the exact SQL before anything changes; *Read-only session* refuses writes.
@@ -186,6 +191,40 @@ suggestion list as you type.
 | `cte` | `WITH name AS (query) SELECT * FROM name` |
 | `lj` | `LEFT JOIN table ON condition`, inside a statement |
 
+## Command line
+
+`1client` runs SQL on your saved connections from a terminal, for scripts and quick checks, and prints
+the result as JSON. Install it once with **1Client › Install Command Line Tool…**, which adds
+`/usr/local/bin/1client` (macOS may ask for your password).
+
+```sh
+1client                                   # pick a connection and a database, then type SQL
+1client list                              # the connections you can use, as JSON
+1client databases shop                    # the databases on its server
+1client query shop "SELECT id, email FROM customers LIMIT 2"
+1client query shop --db analytics < report.sql
+```
+
+```json
+[{ "id": 1, "email": "ada@example.com" }, { "id": 2, "email": "alan@example.com" }]
+```
+
+A connection can be used only when you open it to the command line: edit it and set **Command line**
+to *Allowed*, or *Ask each time*. With *Ask each time*, 1Client shows each query and runs it only after
+you click Allow and confirm with Touch ID, or your Mac password where there is no Touch ID. New
+connections start *Off*. *Read-only session* applies to the command line too; *Ask before running
+writes* is for the app.
+
+The command never sees a password: it asks the running app, which connects with what it has saved
+(1Password references and SSH hops included) and keeps the connection open for the next query. If the
+app isn't running, `1client` starts it in the background. Queries from the command line are kept in
+the connection's history, marked *command line*.
+
+Results are arrays of rows keyed by column name; a statement without rows gives `{"rowCount": n}`,
+and several statements give one result each. Numbers, booleans and JSON columns keep their type when
+the server reports it (PostgreSQL does for a single statement); decimals stay strings, so no digit is
+lost.
+
 ## Open a database from another app
 
 1Client registers the `oneclient`, `postgresql`, `postgres`, `mysql` and `mariadb` URL schemes, so
@@ -221,6 +260,7 @@ Links and passwords are never written to logs.
 | `saved_queries.json`, `history.json` | Saved queries, and the queries you ran (the latest 500 per connection) |
 | `diagrams/` | Diagram canvases, one file per connection: layout, notes and hidden items, no table data |
 | `vault.json`, `vault.key` | Passwords and key passphrases, encrypted with ChaCha20-Poly1305; readable only by your user |
+| `cli.sock` | Where the `1client` command reaches the running app; only your user can open it |
 
 The vault keeps passwords out of plain-text files and backups, but its key lives next to it, so
 software running as you could read it. For stronger protection, paste a 1Password reference
@@ -246,7 +286,7 @@ and [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ```
 crates/core/   Rust core: connections, encrypted vault, SSH tunnels, PostgreSQL and MySQL drivers (no UI code)
-src-tauri/     Tauri shell: app state, the commands the UI calls, the macOS menu bar
+src-tauri/     Tauri shell: app state, the commands the UI calls, the macOS menu bar, the 1client command
 src/           React + TypeScript UI: components/, lib/ (SQL parsing, sorting, editing), styles/
 docs/          Architecture, design guidelines and screenshots
 ```

@@ -14,7 +14,7 @@ use percent_encoding::percent_decode_str;
 use url::Url;
 use uuid::Uuid;
 
-use crate::{ConnectionProfile, Engine, Error, Network, NetworkMode, Result, SshAuth, SshHop, SslMode};
+use crate::{CliAccess, ConnectionProfile, Engine, Error, Network, NetworkMode, Result, SshAuth, SshHop, SslMode};
 
 const ONE_PASSWORD_AGENT: &str = "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock";
 
@@ -152,6 +152,7 @@ fn parse_db_url(url: &Url, name: Option<String>) -> Result<IncomingConnection> {
             network: Network::default(),
             confirm_writes: true,
             read_only: false,
+            cli: CliAccess::Off,
             last_used_at: None,
         },
         db_password,

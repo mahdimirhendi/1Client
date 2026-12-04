@@ -40,7 +40,19 @@ export interface ConnectionProfile {
   network: { mode: NetworkMode; hops: SshHop[] };
   confirmWrites: boolean;
   readOnly: boolean;
+  /** What the `1client` command may do with it: nothing, run queries, or run each one after Touch ID. */
+  cli: CliAccess;
   lastUsedAt?: number | null;
+}
+
+export type CliAccess = "off" | "allowed" | "ask";
+
+/** A query from the `1client` command waiting for Allow or Deny. */
+export interface ApprovalRequest {
+  id: string;
+  connection: string;
+  database: string;
+  sql: string;
 }
 
 /** One saved secret of a connection, for the show-password button. */
@@ -114,6 +126,8 @@ export interface HistoryEntry {
   rows: number | null;
   /** What went wrong, when it failed. */
   error: string | null;
+  /** Run by the `1client` command rather than in the app. */
+  fromCli?: boolean;
 }
 
 export interface SavedQuery {

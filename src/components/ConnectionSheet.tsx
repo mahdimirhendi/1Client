@@ -4,6 +4,7 @@ import { parseConnectionUrl } from "../lib/sql";
 import { useApp } from "../store";
 import type {
   AppError,
+  CliAccess,
   ConnectionProfile,
   Engine,
   NetworkMode,
@@ -36,6 +37,7 @@ function blankProfile(engine: Engine): ConnectionProfile {
     network: { mode: "direct", hops: [] },
     confirmWrites: true,
     readOnly: false,
+    cli: "off",
   };
 }
 
@@ -347,7 +349,14 @@ export function ConnectionSheet() {
                   </Row>
                 </Group>
 
-                <Group title="Safety">
+                <Group
+                  title="Safety"
+                  note={
+                    p.cli === "off"
+                      ? undefined
+                      : `The 1client command can run queries here${p.cli === "ask" ? ", each one after Touch ID or your Mac password" : " without asking"}. A read-only session is read-only there too; Ask before running writes is for the app.`
+                  }
+                >
                   <Row label="Environment">
                     <div className="env-chips">
                       {environments.map((env) => {
@@ -382,8 +391,20 @@ export function ConnectionSheet() {
                   <Row label="Ask before running writes">
                     <Switch on={p.confirmWrites} onChange={(v) => update({ confirmWrites: v })} label="Ask before running writes" />
                   </Row>
-                  <Row label="Read-only session" last>
+                  <Row label="Read-only session">
                     <Switch on={p.readOnly} onChange={(v) => update({ readOnly: v })} label="Read-only session" />
+                  </Row>
+                  <Row label="Command line" last>
+                    <select
+                      className="popup"
+                      title="What the 1client command may do with this connection"
+                      value={p.cli}
+                      onChange={(e) => update({ cli: e.target.value as CliAccess })}
+                    >
+                      <option value="off">Off</option>
+                      <option value="allowed">Allowed</option>
+                      <option value="ask">Ask each time</option>
+                    </select>
                   </Row>
                 </Group>
               </div>

@@ -235,7 +235,7 @@ impl DiagramStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Network;
+    use crate::{CliAccess, Network};
 
     fn temp_dir() -> PathBuf {
         std::env::temp_dir().join(format!("oneclient-diagrams-{}", Uuid::new_v4()))
@@ -255,6 +255,7 @@ mod tests {
             network: Network::default(),
             confirm_writes: true,
             read_only: false,
+            cli: CliAccess::Off,
             last_used_at: None,
         }
     }

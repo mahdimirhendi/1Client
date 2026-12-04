@@ -1,0 +1,417 @@
+//! The app's side of the `1client` command: a socket in the app's data folder that only this user
+//! can open. Each connection to it carries one request and gets one answer.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::path::Path;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use oneclient_core::{CliAccess, ConnectionProfile, HistoryEntry, ResultSet, Session};
+use tauri::{AppHandle, Manager};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::Mutex;
+use uuid::Uuid;
+
+use super::{approve, socket_path, Listed, Reply, Request};
+use crate::AppState;
+
+/// Sessions nobody used for this long are closed, and their SSH tunnels with them.
+const IDLE: Duration = Duration::from_secs(10 * 60);
+/// Longest request read, SQL included.
+const MAX_REQUEST: u64 = 16 * 1024 * 1024;
+
+/// Asks the person at the Mac whether SQL may run: (connection, database, SQL) → allowed.
+pub type Approve = dyn Fn(String, String, String) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync;
+
+/// Sessions the command line opened, by connection and database, reused while in use.
+#[derive(Default)]
+pub struct CliSessions(Mutex<HashMap<(Uuid, String), Cached>>);
+
+struct Cached {
+    /// The settings it was opened with: an edited connection gets a new session.
+    profile: ConnectionProfile,
+    session: Arc<Session>,
+    used: Instant,
+}
+
+impl CliSessions {
+    async fn prune(&self) {
+        self.0.lock().await.retain(|_, c| c.used.elapsed() < IDLE);
+    }
+}
+
+/// Listen for the `1client` command for as long as the app runs.
+pub fn start(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let listener = match bind(&socket_path()) {
+            Ok(listener) => listener,
+            Err(e) => return tracing::warn!("the 1client command can't reach the app: {e}"),
+        };
+        let pruning = app.clone();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                pruning.state::<AppState>().cli.prune().await;
+            }
+        });
+        let asking = app.clone();
+        let approve: Arc<Approve> = Arc::new(move |connection, database, sql| {
+            Box::pin(approve::ask(asking.clone(), connection, database, sql))
+        });
+        loop {
+            match listener.accept().await {
+                Ok((stream, _)) => {
+                    let (app, approve) = (app.clone(), approve.clone());
+                    tauri::async_runtime::spawn(async move {
+                        serve(stream, &app.state::<AppState>(), approve.as_ref()).await;
+                    });
+                }
+                Err(e) => {
+                    tracing::warn!("1client: {e}");
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            }
+        }
+    });
+}
+
+/// A socket only this user can open. A file left by an app that quit is replaced.
+fn bind(path: &Path) -> std::io::Result<UnixListener> {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket()) {
+        std::fs::remove_file(path)?;
+    }
+    let listener = UnixListener::bind(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+
+/// Read one request, answer it, close. When the command goes away first (Ctrl-C), the work stops
+/// there, and an approval it was waiting for is withdrawn.
+pub(crate) async fn serve(stream: UnixStream, state: &AppState, approve: &Approve) {
+    let (read, mut write) = stream.into_split();
+    let mut read = BufReader::new(read.take(MAX_REQUEST));
+    let mut line = String::new();
+    let reply = match read.read_line(&mut line).await {
+        Ok(_) => match serde_json::from_str::<Request>(&line) {
+            Ok(request) => tokio::select! {
+                reply = handle(state, request, approve, &mut write) => reply.unwrap_or_else(Reply::Error),
+                () = gone(&mut read) => return,
+            },
+            Err(e) => Reply::Error(format!("1Client didn't understand the request: {e}")),
+        },
+        Err(e) => Reply::Error(e.to_string()),
+    };
+    let _ = send(&mut write, &reply).await;
+}
+
+/// Returns when the command has closed its end.
+async fn gone(read: &mut (impl AsyncReadExt + Unpin)) {
+    let mut byte = [0u8; 1];
+    while let Ok(1..) = read.read(&mut byte).await {}
+}
+
+pub(crate) async fn send(out: &mut (impl AsyncWrite + Unpin), reply: &Reply) -> std::io::Result<()> {
+    let mut line = serde_json::to_vec(reply).map_err(std::io::Error::other)?;
+    line.push(b'\n');
+    out.write_all(&line).await
+}
+
+async fn handle(
+    state: &AppState,
+    request: Request,
+    approve: &Approve,
+    out: &mut (impl AsyncWrite + Unpin),
+) -> Result<Reply, String> {
+    match request {
+        Request::List => Ok(Reply::Connections(listed(state).await)),
+        Request::Databases { connection } => {
+            let profile = find(state, &connection).await?;
+            let session = session(state, &profile, None, out).await?;
+            Ok(Reply::Databases(session.databases().await.map_err(|e| e.to_string())?))
+        }
+        Request::Query { connection, database, sql } => {
+            let profile = find(state, &connection).await?;
+            if profile.cli == CliAccess::Ask {
+                let _ = send(out, &Reply::Status("Waiting for your approval in 1Client…".into())).await;
+                let target = database.clone().unwrap_or_else(|| profile.database.clone());
+                if !approve(profile.name.clone(), target, sql.clone()).await {
+                    return Err("Not approved, so the query did not run.".into());
+                }
+            }
+            let session = session(state, &profile, database, out).await?;
+            let started = Instant::now();
+            let result = session.run(&sql, false).await;
+            // Kept in the connection's history, marked as run from the command line.
+            let mut entry = HistoryEntry::of_run(profile.id, &sql, started.elapsed().as_millis() as u64, &result);
+            entry.from_cli = true;
+            if let Err(e) = state.queries.lock().await.record(entry) {
+                tracing::warn!("query history not saved: {e}");
+            }
+            let output = result.map_err(|e| e.to_string())?;
+            let notes = output
+                .sets
+                .iter()
+                .filter(|s| s.truncated)
+                .map(|s| match s.row_count {
+                    Some(total) => format!("Only the first {} of {total} rows are included.", s.rows.len()),
+                    None => format!("Only the first {} rows are included.", s.rows.len()),
+                })
+                .collect();
+            Ok(Reply::Results { results: output.sets.iter().map(ResultSet::to_json).collect(), notes })
+        }
+    }
+}
+
+/// The connections open to the command line, with their environment's name.
+async fn listed(state: &AppState) -> Vec<Listed> {
+    let environments = state.environments.lock().await;
+    let env_name =
+        |id: &str| environments.list().iter().find(|e| e.id == id).map_or(id.to_string(), |e| e.name.clone());
+    state
+        .store
+        .lock()
+        .await
+        .list()
+        .iter()
+        .filter(|p| p.cli != CliAccess::Off)
+        .map(|p| Listed {
+            name: p.name.clone(),
+            engine: oneclient_core::steps::engine_name(p.engine).into(),
+            environment: env_name(&p.environment),
+            database: p.database.clone(),
+            ask: p.cli == CliAccess::Ask,
+        })
+        .collect()
+}
+
+/// A saved connection by name (any case) or id, if it is open to the command line.
+async fn find(state: &AppState, name: &str) -> Result<ConnectionProfile, String> {
+    let store = state.store.lock().await;
+    let found = store.list().iter().find(|p| p.name.eq_ignore_ascii_case(name) || p.id.to_string() == name);
+    match found {
+        None => Err(format!("There is no connection named “{name}”. `1client list` shows the ones you can use.")),
+        Some(p) if p.cli == CliAccess::Off => Err(format!(
+            "“{}” is closed to the command line. To open it, edit the connection in 1Client and set Command line to Allowed or Ask each time.",
+            p.name
+        )),
+        Some(p) => Ok(p.clone()),
+    }
+}
+
+/// The command line's session for a connection and database: the open one, or a new one.
+async fn session(
+    state: &AppState,
+    profile: &ConnectionProfile,
+    database: Option<String>,
+    out: &mut (impl AsyncWrite + Unpin),
+) -> Result<Arc<Session>, String> {
+    let database = database.unwrap_or_else(|| profile.database.clone());
+    let key = (profile.id, database.clone());
+    // Opening the connection in the app only touches its last-used time; that needs no new session.
+    let settings = |p: &ConnectionProfile| ConnectionProfile { last_used_at: None, ..p.clone() };
+    if let Some(cached) = state.cli.0.lock().await.get_mut(&key) {
+        if settings(&cached.profile) == settings(profile) {
+            cached.used = Instant::now();
+            return Ok(cached.session.clone());
+        }
+    }
+    let _ = send(out, &Reply::Status(format!("Connecting to {}…", profile.name))).await;
+    let secrets = state.secrets.load(profile).await.map_err(|e| e.to_string())?;
+    let target = ConnectionProfile { database, ..profile.clone() };
+    let session = Arc::new(Session::open(target, &secrets).await.map_err(|e| e.to_string())?);
+    let cached = Cached { profile: profile.clone(), session: session.clone(), used: Instant::now() };
+    state.cli.0.lock().await.insert(key, cached);
+    Ok(session)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oneclient_core::{Engine, Network, SslMode};
+
+    fn temp_dir() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("oneclient-cli-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn profile(name: &str, cli: CliAccess) -> ConnectionProfile {
+        ConnectionProfile {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            engine: Engine::Postgres,
+            environment: "production".into(),
+            host: "127.0.0.1".into(),
+            port: 1,
+            user: "app".into(),
+            database: "shop".into(),
+            ssl_mode: SslMode::Disable,
+            network: Network::default(),
+            confirm_writes: true,
+            read_only: false,
+            cli,
+            last_used_at: None,
+        }
+    }
+
+    fn yes(_: String, _: String, _: String) -> Pin<Box<dyn Future<Output = bool> + Send>> {
+        Box::pin(async { true })
+    }
+    fn no(_: String, _: String, _: String) -> Pin<Box<dyn Future<Output = bool> + Send>> {
+        Box::pin(async { false })
+    }
+
+    /// Send a request through a real socket pair and collect every line the app writes.
+    async fn ask(state: &AppState, request: &str, approve: &Approve) -> Vec<Reply> {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        client.write_all(format!("{request}\n").as_bytes()).await.unwrap();
+        serve(server, state, approve).await;
+        let mut text = String::new();
+        client.read_to_string(&mut text).await.unwrap();
+        text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    fn error(replies: &[Reply]) -> &str {
+        match replies.last() {
+            Some(Reply::Error(e)) => e,
+            other => panic!("expected an error, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn only_connections_opened_to_the_command_line_are_listed_or_used() {
+        let dir = temp_dir();
+        let state = AppState::open(&dir).unwrap();
+        for p in
+            [profile("shop", CliAccess::Allowed), profile("payroll", CliAccess::Off), profile("prod", CliAccess::Ask)]
+        {
+            state.store.lock().await.upsert(p).unwrap();
+        }
+
+        let replies = ask(&state, r#"{"cmd":"list"}"#, &yes).await;
+        let Some(Reply::Connections(list)) = replies.last() else { panic!("{replies:?}") };
+        let names: Vec<_> = list.iter().map(|c| (c.name.as_str(), c.environment.as_str(), c.ask)).collect();
+        assert_eq!(names, [("shop", "Production", false), ("prod", "Production", true)]);
+
+        let off = ask(&state, r#"{"cmd":"query","connection":"PAYROLL","sql":"SELECT 1"}"#, &yes).await;
+        assert!(error(&off).contains("closed to the command line"), "{off:?}");
+        let unknown = ask(&state, r#"{"cmd":"databases","connection":"nope"}"#, &yes).await;
+        assert!(error(&unknown).contains("no connection named “nope”"));
+        let garbled = ask(&state, "SELECT 1", &yes).await;
+        assert!(error(&garbled).contains("didn't understand"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_declined_query_never_connects_or_runs() {
+        let dir = temp_dir();
+        let state = AppState::open(&dir).unwrap();
+        let p = profile("prod", CliAccess::Ask);
+        state.store.lock().await.upsert(p.clone()).unwrap();
+
+        let replies = ask(&state, r#"{"cmd":"query","connection":"prod","sql":"DELETE FROM orders"}"#, &no).await;
+        assert!(matches!(&replies[0], Reply::Status(s) if s.contains("approval")), "{replies:?}");
+        assert!(error(&replies).contains("Not approved"));
+        assert!(state.cli.0.lock().await.is_empty(), "no session was opened");
+        assert!(state.queries.lock().await.history(p.id).is_empty(), "nothing ran");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_command_that_goes_away_withdraws_its_request() {
+        let dir = temp_dir();
+        let state = AppState::open(&dir).unwrap();
+        state.store.lock().await.upsert(profile("prod", CliAccess::Ask)).unwrap();
+        // An approval nobody answers; dropping it means the request was withdrawn.
+        let (asked, withdrawn) =
+            (Arc::new(tokio::sync::Notify::new()), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        struct Withdrawn(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for Withdrawn {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let (a, w) = (asked.clone(), withdrawn.clone());
+        let waiting = move |_: String, _: String, _: String| -> Pin<Box<dyn Future<Output = bool> + Send>> {
+            let (a, w) = (a.clone(), Withdrawn(w.clone()));
+            Box::pin(async move {
+                let _w = w;
+                a.notify_one();
+                std::future::pending::<bool>().await
+            })
+        };
+
+        let (mut client, server) = UnixStream::pair().unwrap();
+        client.write_all(b"{\"cmd\":\"query\",\"connection\":\"prod\",\"sql\":\"SELECT 1\"}\n").await.unwrap();
+        let quit = async {
+            asked.notified().await;
+            drop(client);
+        };
+        let served =
+            tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(serve(server, &state, &waiting), quit) });
+        assert!(served.await.is_ok(), "serving stops when the command goes away");
+        assert!(withdrawn.load(std::sync::atomic::Ordering::SeqCst));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Against a real server (`ONECLIENT_TEST_PG` as in crates/core/tests/live.rs): typed JSON,
+    /// another database, a reused session, an approved query, and the history entry.
+    #[tokio::test]
+    #[ignore]
+    async fn runs_queries_on_a_real_server() {
+        let Ok(v) = std::env::var("ONECLIENT_TEST_PG") else { return eprintln!("skip: ONECLIENT_TEST_PG") };
+        let [host, port, user, password, db] = v.splitn(5, ':').collect::<Vec<_>>()[..] else { panic!("{v}") };
+        let dir = temp_dir();
+        let state = AppState::open(&dir).unwrap();
+        let p = ConnectionProfile {
+            host: host.into(),
+            port: port.parse().unwrap(),
+            user: user.into(),
+            database: db.into(),
+            ssl_mode: SslMode::Prefer,
+            ..profile("pg", CliAccess::Ask)
+        };
+        state.store.lock().await.upsert(p.clone()).unwrap();
+        let input = oneclient_core::SecretsInput { db_password: Some(password.into()), ..Default::default() };
+        state.secrets.save(&p, &input).unwrap();
+
+        let sql = r#"{"cmd":"query","connection":"pg","sql":"SELECT 1::int8 AS n, 2.50::numeric AS d, true AS ok, '{\"a\":1}'::jsonb AS j, NULL AS nothing"}"#;
+        let replies = ask(&state, sql, &yes).await;
+        let Some(Reply::Results { results, notes }) = replies.last() else { panic!("{replies:?}") };
+        assert_eq!(results, &[serde_json::json!([{"n": 1, "d": "2.50", "ok": true, "j": {"a": 1}, "nothing": null}])]);
+        assert!(notes.is_empty());
+        assert!(replies.iter().any(|r| matches!(r, Reply::Status(s) if s.starts_with("Connecting"))));
+
+        // The second query reuses the session.
+        let again = ask(
+            &state,
+            r#"{"cmd":"query","connection":"pg","sql":"SELECT 2 AS n; CREATE TEMP TABLE oc_cli (x int)"}"#,
+            &yes,
+        )
+        .await;
+        assert!(!again.iter().any(|r| matches!(r, Reply::Status(s) if s.starts_with("Connecting"))), "{again:?}");
+        let Some(Reply::Results { results, .. }) = again.last() else { panic!("{again:?}") };
+        assert_eq!(results, &[serde_json::json!([{"n": "2"}]), serde_json::json!({"rowCount": 0})]);
+
+        let other =
+            r#"{"cmd":"query","connection":"pg","database":"postgres","sql":"SELECT current_database() AS db"}"#;
+        let Some(Reply::Results { results, .. }) = ask(&state, other, &yes).await.pop() else { panic!() };
+        assert_eq!(results, vec![serde_json::json!([{"db": "postgres"}])]);
+        assert_eq!(state.cli.0.lock().await.len(), 2, "one session per database");
+
+        let Some(Reply::Databases(names)) = ask(&state, r#"{"cmd":"databases","connection":"pg"}"#, &yes).await.pop()
+        else {
+            panic!()
+        };
+        assert!(names.contains(&db.to_string()) && names.contains(&"postgres".to_string()));
+
+        let history = state.queries.lock().await.history(p.id);
+        assert_eq!(history.len(), 3);
+        assert!(history.iter().all(|e| e.from_cli));
+        std::fs::remove_dir_all(dir).ok();
+    }
+}

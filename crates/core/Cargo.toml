@@ -9,12 +9,12 @@ description = "Connections, SSH tunnels and database drivers for 1Client"
 
 [dependencies]
 serde.workspace = true
-serde_json.workspace = true
+# Rows as JSON keep their columns in SELECT order.
+serde_json = { workspace = true, features = ["preserve_order"] }
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
-directories = "6"
 russh = "0.64"
 tokio-postgres = "0.7"
 postgres-native-tls = "0.5"

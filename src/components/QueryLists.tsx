@@ -106,7 +106,7 @@ export function HistoryList({ conn, filter }: { conn: ConnTab; filter: string })
           >
             <span className="query-sql mono clamp2">{preview(e.sql)}</span>
             <span className="query-meta">
-              {[timeAgo(e.ranAt), `${e.elapsedMs.toLocaleString()} ms`, outcome(e)].filter(Boolean).join(" · ")}
+              {[timeAgo(e.ranAt), `${e.elapsedMs.toLocaleString()} ms`, outcome(e), e.fromCli && "command line"].filter(Boolean).join(" · ")}
             </span>
           </div>
         ))}

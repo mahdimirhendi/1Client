@@ -35,6 +35,7 @@ const profiles: ConnectionProfile[] = [
     },
     confirmWrites: true,
     readOnly: false,
+    cli: "ask",
     lastUsedAt: Math.floor(Date.now() / 1000) - 600,
   },
   {
@@ -53,6 +54,7 @@ const profiles: ConnectionProfile[] = [
     },
     confirmWrites: false,
     readOnly: true,
+    cli: "off",
     lastUsedAt: Math.floor(Date.now() / 1000) - 7200,
   },
   {
@@ -68,6 +70,7 @@ const profiles: ConnectionProfile[] = [
     network: { mode: "direct", hops: [] },
     confirmWrites: false,
     readOnly: false,
+    cli: "allowed",
   },
 ];
 
@@ -522,6 +525,9 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
     case "save_environments":
       environments = args.list as typeof environments;
       return environments as T;
+    case "answer_approval":
+      // In the mock, Touch ID fails for the request with id "touch-id-fails".
+      return (Boolean(args.allow) && args.id !== "touch-id-fails") as T;
     case "replace_host_key":
       rebuiltReplaced = true;
       return undefined as T;

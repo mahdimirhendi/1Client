@@ -1,9 +1,11 @@
 //! Tauri shell: owns app state and exposes the core crate to the UI as commands.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+pub mod cli;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod menu;
 
@@ -36,6 +38,10 @@ struct AppState {
     last_link: std::sync::Mutex<Option<(String, Instant)>>,
     /// Saved data that could not be read at launch (kept aside), told once in the welcome window.
     startup_problems: std::sync::Mutex<Vec<String>>,
+    /// Sessions the `1client` command opened.
+    cli: cli::server::CliSessions,
+    /// Command-line queries waiting for the person at the Mac.
+    approvals: cli::approve::Approvals,
 }
 
 /// What the window gets for each received link. Never contains the password.
@@ -47,6 +53,32 @@ struct LinkEvent {
 }
 
 impl AppState {
+    /// The saved data in the app's data folder `dir`.
+    fn open(dir: &Path) -> CmdResult<Self> {
+        let store = ConnectionStore::open(dir)?;
+        let secrets = SecretStore::open(dir)?;
+        let environments = EnvironmentStore::open(dir)?;
+        let startup_problems = [store.problem(), secrets.problem(), environments.problem()]
+            .into_iter()
+            .flatten()
+            .map(String::from)
+            .collect();
+        Ok(AppState {
+            store: Mutex::new(store),
+            environments: Mutex::new(environments),
+            queries: Mutex::new(QueryStore::open(dir)?),
+            diagrams: Mutex::new(DiagramStore::open(dir)?),
+            secrets,
+            sessions: RwLock::new(HashMap::new()),
+            temp: Default::default(),
+            pending: Default::default(),
+            last_link: Default::default(),
+            startup_problems: std::sync::Mutex::new(startup_problems),
+            cli: Default::default(),
+            approvals: Default::default(),
+        })
+    }
+
     async fn session(&self, id: Uuid) -> CmdResult<Arc<Session>> {
         self.sessions.read().await.get(&id).cloned().ok_or(Error::NoSession)
     }
@@ -226,6 +258,13 @@ async fn list_databases(
 ) -> CmdResult<Vec<String>> {
     let merged = state.secrets.merged(&profile, &secrets.unwrap_or_default()).await?;
     Session::list_databases(&profile, &merged).await
+}
+
+/// The window's answer to a query from the command line. Allow is confirmed with Touch ID or the
+/// Mac password; returns whether it was allowed.
+#[tauri::command]
+async fn answer_approval(app: AppHandle, id: Uuid, allow: bool) -> bool {
+    cli::approve::answer(&app, id, allow).await
 }
 
 /// The server's key changed and the user confirmed it was expected: forget the old key, keep the new one.
@@ -485,29 +524,14 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
-            let dir = app.path().app_config_dir()?;
-            let store = ConnectionStore::open(&dir)?;
-            let secrets = SecretStore::open(&dir)?;
-            let environments = EnvironmentStore::open(&dir)?;
-            let queries = QueryStore::open(&dir)?;
-            let diagrams = DiagramStore::open(&dir)?;
-            let startup_problems = [store.problem(), secrets.problem(), environments.problem()]
-                .into_iter()
-                .flatten()
-                .map(String::from)
-                .collect();
-            app.manage(AppState {
-                store: Mutex::new(store),
-                environments: Mutex::new(environments),
-                queries: Mutex::new(queries),
-                diagrams: Mutex::new(diagrams),
-                secrets,
-                sessions: RwLock::new(HashMap::new()),
-                temp: Default::default(),
-                pending: Default::default(),
-                last_link: Default::default(),
-                startup_problems: std::sync::Mutex::new(startup_problems),
-            });
+            app.manage(AppState::open(&app.path().app_config_dir()?)?);
+            cli::server::start(app.handle().clone());
+            // Started by the 1client command: stay hidden until clicked in the Dock.
+            if !std::env::args().any(|a| a == "--background") {
+                if let Some(w) = app.get_webview_window("main") {
+                    w.show()?;
+                }
+            }
 
             use tauri_plugin_deep_link::DeepLinkExt;
             #[cfg(any(windows, target_os = "linux"))]
@@ -548,6 +572,7 @@ pub fn run() {
             reveal_secret,
             test_connection,
             list_databases,
+            answer_approval,
             replace_host_key,
             open_session,
             session_databases,
@@ -569,6 +594,16 @@ pub fn run() {
             set_appearance,
             preview_edits,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running 1Client");
+        .build(tauri::generate_context!())
+        .expect("error while running 1Client")
+        .run(|_app, _event| {
+            // A click in the Dock shows the window, also when the app started hidden.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = _event {
+                if let Some(w) = _app.get_webview_window("main") {
+                    let _ = w.show();
+                    let _ = w.set_focus();
+                }
+            }
+        });
 }

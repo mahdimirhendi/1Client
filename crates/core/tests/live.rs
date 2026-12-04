@@ -62,6 +62,7 @@ fn profile(engine: Engine, d: &Db, ssl: SslMode, network: Network) -> Connection
         network,
         confirm_writes: false,
         read_only: false,
+        cli: CliAccess::Off,
         last_used_at: None,
     }
 }

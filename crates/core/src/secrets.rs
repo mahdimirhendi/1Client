@@ -437,7 +437,7 @@ mod tests {
 
     #[tokio::test]
     async fn unused_secrets_are_dropped() {
-        use crate::{Engine, HopSecretInput, Network, NetworkMode, SshHop, SslMode};
+        use crate::{CliAccess, Engine, HopSecretInput, Network, NetworkMode, SshHop, SslMode};
 
         let dir = std::env::temp_dir().join(format!("oneclient-prune-{}", Uuid::new_v4()));
         let store = SecretStore::open(&dir).unwrap();
@@ -456,6 +456,7 @@ mod tests {
             network: Network { mode: NetworkMode::Bastion, hops: vec![a.clone(), b.clone()] },
             confirm_writes: true,
             read_only: false,
+            cli: CliAccess::Off,
             last_used_at: None,
         };
         let secret = |password: Option<&str>, key_passphrase: Option<&str>| HopSecretInput {

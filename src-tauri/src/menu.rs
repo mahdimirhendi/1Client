@@ -24,6 +24,8 @@ pub fn build(app: &AppHandle) -> tauri::Result<(Menu<Wry>, AppearanceItems)> {
     let app_menu = SubmenuBuilder::new(app, "1Client")
         .about(None)
         .separator()
+        .item(&item("install-cli", "Install Command Line Tool…", None)?)
+        .separator()
         .hide()
         .hide_others()
         .show_all()
@@ -110,6 +112,9 @@ pub fn check_appearance<R: Runtime, M: Manager<R>>(app: &M, mode: &str) {
 
 /// Forward app items to the window; predefined ones (Copy, Quit, ...) are handled by macOS.
 pub fn on_event(app: &AppHandle, id: &str) {
+    if id == "install-cli" {
+        return crate::cli::install::install(app);
+    }
     if let Some(mode) = id.strip_prefix("appearance:") {
         check_appearance(app, mode);
     }

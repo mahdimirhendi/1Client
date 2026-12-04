@@ -111,6 +111,17 @@ by a command-line tool.
   opened from a link keep none until saved. Export draws the canvas from the model as SVG (or PNG from
   it), and the app writes the file where the user picks in a native save panel, so the page never
   chooses a path.
+- **Command line.** `1client` is the app's own executable, started through a link of that name
+  (`src-tauri/src/cli/`). It holds no secrets: it sends one JSON request per connection to a Unix
+  socket in the app's data folder (`cli.sock`, mode `600`) and prints the answer. The app looks up
+  the saved connection, refuses it unless its *Command line* setting allows it, and runs the SQL in a
+  session it keeps per connection and database for ten idle minutes. A connection set to *Ask each
+  time* waits for the person at the Mac: since macOS lets no app take the focus by itself, and shows
+  Touch ID prompts only for the app in front, the window comes forward above other apps with the
+  query, and Allow (which brings the app to the front) is confirmed with LocalAuthentication's device
+  owner check (Touch ID, or the password). A command that goes away withdraws its request. Results
+  become JSON in `ResultSet::to_json`, typed by column type. When the app isn't running, the command
+  starts it with `--background`, which leaves the window hidden until the Dock icon is clicked.
 - **Links.** `oneclient://open?url=…` and plain database URLs open a temporary connection, kept in
   memory with its password until the user saves it. Links are never logged and parse errors never
   contain the password.
@@ -128,6 +139,9 @@ by a command-line tool.
 - Removing a connection, an SSH hop or a hop's password sign-in removes the matching secrets.
 - An open connection keeps its passwords in memory, so it can connect again after sleep; they go
   when its tab is closed.
+- The `1client` command reaches only connections opened to it, through a socket only the current user
+  can open. Any program running as that user can use an *Allowed* connection, the way it could use a
+  saved password file; *Ask each time* needs the person at the Mac for every query.
 - SSL mode `require` encrypts without verifying the certificate (libpq semantics); "Verify certificate"
   checks the chain and host name and should be used wherever possible.
 - "Read-only session" and "Ask before running writes" are safety nets against mistakes, not

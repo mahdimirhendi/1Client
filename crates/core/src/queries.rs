@@ -30,6 +30,9 @@ pub struct HistoryEntry {
     pub rows: Option<u64>,
     /// What went wrong, when it failed.
     pub error: Option<String>,
+    /// Run by the `1client` command rather than in the app.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_cli: bool,
 }
 
 impl HistoryEntry {
@@ -43,6 +46,7 @@ impl HistoryEntry {
             elapsed_ms,
             rows: result.as_ref().ok().and_then(|o| o.sets.last()).and_then(|s| s.row_count),
             error: result.as_ref().err().map(ToString::to_string),
+            from_cli: false,
         }
     }
 }

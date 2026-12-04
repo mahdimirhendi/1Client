@@ -42,7 +42,10 @@ docker run -d --rm --name my -e MYSQL_ROOT_PASSWORD=secret -e MYSQL_DATABASE=sho
 ONECLIENT_TEST_PG=127.0.0.1:55432:postgres:secret:shop \
 ONECLIENT_TEST_MYSQL=127.0.0.1:53306:app:secret:shop \
 cargo test -p oneclient-core --test live -- --ignored
+ONECLIENT_TEST_PG=127.0.0.1:55432:postgres:secret:shop cargo test -p oneclient --lib -- --ignored
 ```
+
+The second command runs the `1client` command's app side against the same PostgreSQL server.
 
 ## Style
 

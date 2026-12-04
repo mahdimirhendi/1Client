@@ -124,6 +124,20 @@ impl Network {
     }
 }
 
+/// What the `1client` command may do with a connection. Separate from the app's own safety
+/// settings: the command line only reaches connections that are opened to it here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum CliAccess {
+    /// The command line can't see or use it.
+    #[default]
+    Off,
+    /// Queries run without asking.
+    Allowed,
+    /// Every query waits for Touch ID, or the Mac password where there is none.
+    Ask,
+}
+
 /// A saved connection. Passwords are never part of this struct; see `secrets`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -149,6 +163,9 @@ pub struct ConnectionProfile {
     /// Open the database session as read-only.
     #[serde(default)]
     pub read_only: bool,
+    /// What the `1client` command may do with this connection.
+    #[serde(default)]
+    pub cli: CliAccess,
     /// Unix seconds of the last successful connect.
     #[serde(default)]
     pub last_used_at: Option<u64>,
@@ -213,6 +230,58 @@ pub struct ResultSet {
     pub truncated: bool,
 }
 
+impl ResultSet {
+    /// The rows as JSON objects keyed by column name, or `{"rowCount": n}` for a statement that
+    /// returns none. Integers, floats, booleans and JSON columns get their JSON type when the column
+    /// type is known; decimals stay strings so no digit is lost.
+    pub fn to_json(&self) -> serde_json::Value {
+        use serde_json::{json, Map, Value};
+        if self.columns.is_empty() {
+            return json!({ "rowCount": self.row_count });
+        }
+        // A name used twice (`a.id, b.id`) becomes `id` and `id_2`.
+        let mut keys: Vec<String> = Vec::with_capacity(self.columns.len());
+        for c in &self.columns {
+            let mut key = c.name.clone();
+            let mut n = 1;
+            while keys.contains(&key) {
+                n += 1;
+                key = format!("{}_{n}", c.name);
+            }
+            keys.push(key);
+        }
+        let rows = self.rows.iter().map(|row| {
+            let mut object = Map::new();
+            for ((key, column), value) in keys.iter().zip(&self.columns).zip(row) {
+                let value = value.as_deref().map_or(Value::Null, |v| typed(v, column.type_name.as_deref()));
+                object.insert(key.clone(), value);
+            }
+            Value::Object(object)
+        });
+        Value::Array(rows.collect())
+    }
+}
+
+/// A value as JSON, by its column type (PostgreSQL and MySQL names).
+fn typed(text: &str, type_name: Option<&str>) -> serde_json::Value {
+    use serde_json::Value;
+    let parsed = match type_name.unwrap_or_default().to_ascii_lowercase().as_str() {
+        "int2" | "int4" | "int8" | "oid" | "smallint" | "int" | "integer" | "bigint" | "tinyint" | "mediumint"
+        | "year" => text.parse::<i64>().map(Value::from).or_else(|_| text.parse::<u64>().map(Value::from)).ok(),
+        "float4" | "float8" | "real" | "float" | "double" => {
+            text.parse::<f64>().ok().and_then(serde_json::Number::from_f64).map(Value::Number)
+        }
+        "bool" | "boolean" => match text {
+            "t" | "true" => Some(Value::Bool(true)),
+            "f" | "false" => Some(Value::Bool(false)),
+            _ => None,
+        },
+        "json" | "jsonb" => serde_json::from_str(text).ok(),
+        _ => None,
+    };
+    parsed.unwrap_or_else(|| Value::String(text.to_string()))
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueryOutput {
@@ -262,6 +331,54 @@ pub struct SessionInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn results_as_json() {
+        let col =
+            |name: &str, t: Option<&str>| ColumnMeta { name: name.into(), type_name: t.map(Into::into), source: None };
+        let set = ResultSet {
+            columns: vec![
+                col("id", Some("int8")),
+                col("big", Some("bigint")),
+                col("price", Some("numeric")),
+                col("ratio", Some("float8")),
+                col("paid", Some("bool")),
+                col("meta", Some("jsonb")),
+                col("name", Some("text")),
+                col("id", None),
+            ],
+            rows: vec![vec![
+                Some("42".into()),
+                Some("18446744073709551615".into()),
+                Some("19.90".into()),
+                Some("NaN".into()),
+                Some("t".into()),
+                Some(r#"{"a":[1,2]}"#.into()),
+                Some("Ada".into()),
+                None,
+            ]],
+            row_count: Some(1),
+            truncated: false,
+        };
+        assert_eq!(
+            set.to_json(),
+            serde_json::json!([{
+                "id": 42, "big": 18446744073709551615u64, "price": "19.90", "ratio": "NaN", "paid": true,
+                "meta": {"a": [1, 2]}, "name": "Ada", "id_2": null
+            }])
+        );
+        let update = ResultSet { row_count: Some(3), ..Default::default() };
+        assert_eq!(update.to_json(), serde_json::json!({ "rowCount": 3 }));
+    }
+
+    #[test]
+    fn connections_from_before_the_command_line_are_closed_to_it() {
+        let p: ConnectionProfile = serde_json::from_str(
+            r#"{"id":"11111111-1111-4111-8111-111111111111","name":"a","engine":"postgres","host":"h","port":5432,"user":"u"}"#,
+        )
+        .unwrap();
+        assert_eq!(p.cli, CliAccess::Off);
+    }
 
     /// The JSON shape must match `src/types.ts`.
     #[test]
