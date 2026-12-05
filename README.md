@@ -170,6 +170,7 @@ npm run app        # builds 1Client.app and copies it to /Applications
 | ⌘F | Find and replace in the editor; in a table tab, jump to the filter |
 | ⇧⌘F / ⌘/ | Format SQL / toggle comment |
 | ↩ or double-click | Edit the selected cell |
+| Double-click a foreign key value | Open the row it points to, in its table's tab |
 | ⌘⌫ | Set the selected cell to `NULL` |
 | ⌘S | Save the query (in the editor) or the edited cells (in the grid) |
 | ⌘C | Copy the selected cell |

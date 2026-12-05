@@ -141,7 +141,8 @@ interface State {
   setView(connId: string, view: ConnTab["view"]): void;
 
   newQuery(connId: string, sql?: string): void;
-  openTable(connId: string, table: TableInfo): void;
+  /** Open a table in a tab, or show its open tab; `view` filters or sorts it (an open tab too). */
+  openTable(connId: string, table: TableInfo, view?: TableView): void;
   closeDoc(connId: string, docId: string): void;
   activateDoc(connId: string, docId: string): void;
   /** ⌘1 to ⌘8 show that tab, ⌘9 the last one (like browsers). */
@@ -395,17 +396,22 @@ export const useApp = create<State>((set, get) => ({
     }));
   },
 
-  openTable(connId, table) {
+  openTable(connId, table, view) {
     const conn = get().conns.find((c) => c.id === connId);
     if (!conn) return;
     const existing = conn.docs.find((d) => d.table?.schema === table.schema && d.table.name === table.name);
-    if (existing) return get().activateDoc(connId, existing.id);
+    if (existing) {
+      get().activateDoc(connId, existing.id);
+      if (view && existing.dirty) showToast(`Save or discard your changes in ${existing.title} first.`, "error");
+      else if (view) get().setTableView(connId, existing.id, view);
+      return;
+    }
     const key = table.columns.filter((c) => c.primaryKey).map((c) => c.name);
     const ref: TableRef = { schema: table.schema, name: table.name, ...(key.length ? { key } : {}) };
-    const sql = tableSql(conn.profile.engine, ref);
+    const sql = tableSql(conn.profile.engine, ref, view);
     // Same-named tables in other schemas (public.orders, mart.orders) get the schema in their title.
     const title = table.schema === defaultSchema(conn.profile.engine, conn.database) ? table.name : `${table.schema}.${table.name}`;
-    const doc: DocTab = { id: uid(), kind: "table", title, sql, running: false, showEditor: false, table: ref };
+    const doc: DocTab = { id: uid(), kind: "table", title, sql, running: false, showEditor: false, table: ref, ...(view ? { view } : {}) };
     set((s) => ({
       conns: s.conns.map((c) => (c.id === connId ? { ...c, docs: [...c.docs, doc], activeDoc: doc.id, view: "query" } : c)),
     }));

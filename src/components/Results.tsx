@@ -7,7 +7,7 @@ import { NUMERIC_TYPE, sortedRows, type SortDir } from "../lib/sort";
 import { countSql, TABLE_ROWS, tableSql, type Filter } from "../lib/sql";
 import { showToast } from "../lib/toast";
 import { useApp, type ConnTab, type DocTab } from "../store";
-import type { AppError, ResultSet } from "../types";
+import type { AppError, ColumnMeta, ResultSet, TableInfo } from "../types";
 import { openMenu } from "./ContextMenu";
 import { ReplaceHostKey } from "./ReplaceHostKey";
 import { exact } from "../lib/input";
@@ -194,6 +194,20 @@ const ROW_H = 28;
 /** A sort of the loaded rows. The name guards against a re-run that moved the column. */
 type LocalSort = { col: number; name: string; dir: SortDir };
 
+/** The table and column a result column's foreign key points to, when it is one and that table is
+ * loaded. Columns of a table tab are that table's even when the server doesn't say so. */
+function referenced(col: ColumnMeta, doc: DocTab, schema: TableInfo[] | undefined) {
+  const src = col.source ?? (doc.table && { schema: doc.table.schema, table: doc.table.name, column: col.name });
+  const from = src && schema?.find((t) => t.schema === src.schema && t.name === src.table);
+  const target = from?.columns.find((c) => c.name === src!.column)?.references;
+  if (!target) return undefined;
+  // `schema.table.column`; a schema name may itself contain dots.
+  const parts = target.split(".");
+  const [column, name] = [parts.pop()!, parts.pop()!];
+  const table = schema!.find((t) => t.schema === parts.join(".") && t.name === name);
+  return table && { table, column };
+}
+
 /** A cell being edited. `isNull` is the NULL checkbox; `draft` is kept while it is ticked. */
 type Editing = { r: number; c: number; draft: string; isNull: boolean };
 
@@ -201,6 +215,7 @@ function Grid({ conn, doc, set, setIdx }: { conn: ConnTab; doc: DocTab; set: Res
   const scroller = useRef<HTMLDivElement>(null);
   const saveEdits = useApp((s) => s.saveEdits);
   const setTableView = useApp((s) => s.setTableView);
+  const openTable = useApp((s) => s.openTable);
   const setEdits = useApp((s) => s.setEdits);
   // Rows are addressed by their index in `set.rows` everywhere (selection, edits); sorting
   // only changes the order they are shown in.
@@ -215,6 +230,12 @@ function Grid({ conn, doc, set, setIdx }: { conn: ConnTab; doc: DocTab; set: Res
   const [localSort, setLocalSort] = useState<LocalSort | null>(null);
 
   const cols = useMemo(() => editableColumns(set, conn.schema, conn.profile), [set, conn.schema, conn.profile]);
+  const refs = useMemo(() => set.columns.map((c) => referenced(c, doc, conn.schema)), [set, doc, conn.schema]);
+  /** Open the row a foreign key value points to: its table, filtered to that value. */
+  const openReferenced = (ci: number, v: string) => {
+    const ref = refs[ci]!;
+    openTable(conn.id, ref.table, { filters: [{ column: ref.column, op: "eq", value: v }] });
+  };
 
   // A table tab still running its own query is filtered and sorted by the server, so both cover
   // the whole table and not just the loaded rows. Any other result sorts the rows it has.
@@ -454,16 +475,18 @@ function Grid({ conn, doc, set, setIdx }: { conn: ConnTab; doc: DocTab; set: Res
                     const changed = changes.has(cellKey(r, ci));
                     const isEditing = editing?.r === r && editing.c === ci;
                     const ce = cols[ci];
+                    const ref = v === null ? undefined : refs[ci];
                     return (
                       <div
                         key={ci}
-                        className={`grid-cell ${NUMERIC_TYPE.test(col.typeName ?? "") ? "num" : ""} ${selected ? "sel" : ""} ${changed ? "changed" : ""} ${isEditing ? "editing" : ""}`}
+                        className={`grid-cell ${NUMERIC_TYPE.test(col.typeName ?? "") ? "num" : ""} ${selected ? "sel" : ""} ${changed ? "changed" : ""} ${isEditing ? "editing" : ""} ${ref ? "fk" : ""}`}
                         onClick={() => setSel([r, ci])}
-                        onDoubleClick={() => startEdit(r, ci)}
+                        onDoubleClick={() => (ref ? openReferenced(ci, v!) : startEdit(r, ci))}
                         onContextMenu={(e) => {
                           setSel([r, ci]);
                           const row = set.rows[r].map((_, i) => value(r, i));
                           openMenu(e, [
+                            ...(ref ? [{ label: `Open ${ref.table.name} Row`, action: () => openReferenced(ci, v!) }, "separator" as const] : []),
                             ...(ce.reason
                               ? []
                               : [
@@ -488,7 +511,7 @@ function Grid({ conn, doc, set, setIdx }: { conn: ConnTab; doc: DocTab; set: Res
                             { label: "Copy Column Name", action: () => copyWithFeedback(col.name, "column name") },
                           ]);
                         }}
-                        title={isEditing ? undefined : (v ?? "NULL")}
+                        title={isEditing ? undefined : ref ? `${v}\nDouble-click to open this ${ref.table.name} row` : (v ?? "NULL")}
                       >
                         {isEditing ? (
                           <>
