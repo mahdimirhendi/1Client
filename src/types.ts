@@ -60,6 +60,9 @@ export interface ApprovalRequest {
   requesterIcon: string | null;
 }
 
+/** What the approval panel hears after Show Data First: the query runs, then its result or error. */
+export type ApprovalStage = { stage: "running" } | { stage: "shown"; output: QueryOutput | null; error: string | null };
+
 /** One saved secret of a connection, for the show-password button. */
 export type SecretField = { kind: "db" } | { kind: "hopPassword"; hopId: string } | { kind: "hopPassphrase"; hopId: string };
 

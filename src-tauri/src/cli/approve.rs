@@ -4,6 +4,9 @@
 //! connection, the database and the query, with Deny and Touch ID inside it. macOS takes Touch ID
 //! only for the app in front, so 1Client comes forward for the panel and hides again after.
 //!
+//! Show Data First runs a query that only reads before it is allowed: after Touch ID the panel
+//! shows its result, and a second Touch ID sends that same result to the command.
+//!
 //! When macOS doesn't let 1Client come forward, the system's own Touch ID prompt (Touch ID, or the
 //! Mac password where there is none) asks instead, naming the connection and showing the query. It
 //! can come up any time from a plain process, so the app runs a copy of itself as one (`--confirm`);
@@ -13,9 +16,13 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use oneclient_core::QueryOutput;
 use serde::Serialize;
-use tauri::AppHandle;
-use tokio::sync::oneshot;
+use tauri::ipc::Channel;
+use tauri::{AppHandle, Manager};
+use tokio::sync::{mpsc, oneshot};
+
+use crate::AppState;
 
 /// Unanswered requests are declined after this long.
 const WAIT: Duration = Duration::from_secs(5 * 60);
@@ -37,6 +44,20 @@ pub struct Request {
     pub requester_icon: Option<String>,
 }
 
+/// Show Data First: the panel hands the command line's side a place for the result, and the query
+/// runs there. Allowed afterwards, the command gets that same result, so the query runs once.
+pub type Show = mpsc::Sender<oneshot::Sender<Result<QueryOutput, String>>>;
+
+/// What the panel hears after Show Data First.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "stage", rename_all = "camelCase")]
+pub enum Stage {
+    /// Touch ID said yes; the query runs.
+    Running,
+    /// Its result, or why it couldn't run.
+    Shown { output: Option<QueryOutput>, error: Option<String> },
+}
+
 /// The answer to one request, given once: by Touch ID, Deny, Escape or closing the panel. `None`
 /// when the panel's Touch ID can't decide, so the system prompt should ask.
 type Answer = Arc<Mutex<Option<oneshot::Sender<Option<bool>>>>>;
@@ -49,11 +70,20 @@ fn give(answer: &Answer, allowed: Option<bool>) {
 
 /// Open panels, by window label.
 #[derive(Default)]
-pub struct Panels(Mutex<HashMap<String, (Request, Answer)>>);
+pub struct Panels(Mutex<HashMap<String, Panel>>);
+
+struct Panel {
+    request: Request,
+    answer: Answer,
+    /// Taken when Show Data First runs the query.
+    show: Option<Show>,
+    /// Set by Show Data First: the next Touch ID shows the data instead of allowing the query.
+    stages: Option<Channel<Stage>>,
+}
 
 impl Panels {
     pub fn request(&self, label: &str) -> Option<Request> {
-        self.0.lock().unwrap().get(label).map(|(request, _)| request.clone())
+        self.0.lock().unwrap().get(label).map(|p| p.request.clone())
     }
 }
 
@@ -62,17 +92,34 @@ impl Panels {
 static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Ask the person at the Mac whether the query may run. `bundle`: the requester's app bundle.
-pub async fn ask(app: AppHandle, request: Request, bundle: Option<String>) -> bool {
+pub async fn ask(app: AppHandle, request: Request, bundle: Option<String>, show: Show) -> bool {
     let _turn = TURN.lock().await;
     #[cfg(target_os = "macos")]
-    if let Some(answer) = panel::ask(&app, request.clone(), bundle).await {
+    if let Some(answer) = panel::ask(&app, request.clone(), bundle, show).await {
         return answer;
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = (&app, bundle);
+    let _ = (&app, bundle, show);
     let Ok(exe) = std::env::current_exe() else { return false };
     let prompt = tokio::process::Command::new(exe).args([CONFIRM, &reason(&request)]).kill_on_drop(true).status();
     matches!(tokio::time::timeout(WAIT, prompt).await, Ok(Ok(status)) if status.success())
+}
+
+/// Show Data First, from the panel: the next Touch ID runs the query and shows its result on
+/// `stages` instead of allowing it, and then Touch ID asks again.
+pub fn show_first(app: &AppHandle, label: &str, stages: Channel<Stage>) {
+    if let Some(panel) = app.state::<AppState>().panels.0.lock().unwrap().get_mut(label) {
+        if panel.show.is_some() {
+            panel.stages = Some(stages);
+        }
+    }
+}
+
+/// Answer the request of the panel `label`.
+fn give_to(app: &AppHandle, label: &str, allowed: Option<bool>) {
+    if let Some(panel) = app.state::<AppState>().panels.0.lock().unwrap().get(label) {
+        give(&panel.answer, allowed);
+    }
 }
 
 /// Deny from the panel: its button, Escape, or closing it.
@@ -205,33 +252,39 @@ mod panel {
     use objc2::runtime::Bool;
     use objc2::{AllocAnyThread, MainThreadMarker, MainThreadOnly};
     use objc2_app_kit::{
-        NSApplication, NSApplicationActivationOptions, NSBitmapImageFileType, NSBitmapImageRep, NSRunningApplication,
-        NSWindow, NSWindowButton, NSWorkspace,
+        NSApplication, NSApplicationActivationOptions, NSAutoresizingMaskOptions, NSBitmapImageFileType,
+        NSBitmapImageRep, NSRunningApplication, NSWindow, NSWindowButton, NSWorkspace,
     };
     use objc2_foundation::{NSDictionary, NSError, NSPoint, NSRect, NSSize, NSString};
     use objc2_local_authentication::{LAContext, LAPolicy};
     use objc2_local_authentication_embedded_ui::LAAuthenticationView;
-    use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+    use tauri::{AppHandle, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
     use tokio::sync::oneshot;
 
-    use super::{give, Answer, Request, WAIT};
+    use super::{give, give_to, Answer, Panel, Request, Show, Stage, WAIT};
     use crate::AppState;
 
     /// The panel's size; the Touch ID view sits in its bottom right corner (see `.approve-touch`).
     const WIDTH: f64 = 460.0;
     const HEIGHT: f64 = 520.0;
+    /// Its size once it shows the data, which leaves room for the rows.
+    const DATA_WIDTH: f64 = 780.0;
+    const DATA_HEIGHT: f64 = 640.0;
     const TOUCH: f64 = 34.0;
     const MARGIN: f64 = 22.0;
 
+    /// A panel's Touch ID: what asks, and its view.
+    type Touch = (Retained<LAContext>, Retained<LAAuthenticationView>);
+
     thread_local! {
-        /// Touch ID contexts of open panels, by window label (main thread only).
-        static CONTEXTS: RefCell<HashMap<String, Retained<LAContext>>> = RefCell::new(HashMap::new());
+        /// Touch ID of open panels, by window label (main thread only).
+        static CONTEXTS: RefCell<HashMap<String, Touch>> = RefCell::new(HashMap::new());
     }
 
     /// Show the panel and wait for Touch ID or Deny. `None` when the panel can't take Touch ID: the
     /// Mac has none at hand (no sensor, or the lid is closed), 1Client could not come to the front,
     /// or Touch ID couldn't ask.
-    pub async fn ask(app: &AppHandle, mut request: Request, bundle: Option<String>) -> Option<bool> {
+    pub async fn ask(app: &AppHandle, mut request: Request, bundle: Option<String>, show: Show) -> Option<bool> {
         // The app in front, which gets the front back afterwards, and whether Touch ID can be used.
         let (front, touch_id) = on_main(app, || {
             let front = NSWorkspace::sharedWorkspace().frontmostApplication().map(|a| a.processIdentifier());
@@ -252,7 +305,8 @@ mod panel {
         let label = format!("approve-{}", uuid::Uuid::new_v4().simple());
         let (tx, mut rx) = oneshot::channel();
         let answer: Answer = Arc::new(Mutex::new(Some(tx)));
-        app.state::<AppState>().panels.0.lock().unwrap().insert(label.clone(), (request, answer.clone()));
+        let panel = Panel { request, answer, show: Some(show), stages: None };
+        app.state::<AppState>().panels.0.lock().unwrap().insert(label.clone(), panel);
         let main_visible = app.get_webview_window("main").is_some_and(|w| w.is_visible().unwrap_or(false));
         let _open = Open { app: app.clone(), label: label.clone(), front, main_visible };
 
@@ -296,42 +350,115 @@ mod panel {
             return None;
         }
 
-        let key = label.clone();
         let _ = app.run_on_main_thread(move || {
-            let Some(mtm) = MainThreadMarker::new() else { return };
-            // SAFETY: the window is this app's and stays open while the panel does; every AppKit
-            // object is used on the main thread.
-            unsafe {
-                let window = &*(ns as *const NSWindow);
-                for kind in [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton]
-                {
-                    if let Some(button) = window.standardWindowButton(kind) {
-                        button.setHidden(true);
-                    }
+            // SAFETY: the window is this app's and stays open while the panel does; AppKit is used
+            // on the main thread.
+            let window = unsafe { &*(ns as *const NSWindow) };
+            for kind in [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton] {
+                if let Some(button) = window.standardWindowButton(kind) {
+                    button.setHidden(true);
                 }
-                let context = LAContext::new();
-                let view = LAAuthenticationView::initWithContext(LAAuthenticationView::alloc(mtm), &context);
-                if let Some(content) = window.contentView() {
-                    let size = content.frame().size;
-                    let y = if content.isFlipped() { size.height - MARGIN - TOUCH } else { MARGIN };
-                    view.setFrame(NSRect::new(NSPoint::new(size.width - MARGIN - TOUCH, y), NSSize::new(TOUCH, TOUCH)));
-                    content.addSubview(&view);
-                }
-                let reply = RcBlock::new(move |allowed: Bool, error: *mut NSError| {
-                    give(&answer, decided(allowed.as_bool(), error.as_ref().map(|e| e.code())))
-                });
-                context.evaluatePolicy_localizedReason_reply(
-                    LAPolicy::DeviceOwnerAuthentication,
-                    &NSString::from_str("allow a query from the command line"),
-                    &reply,
-                );
-                CONTEXTS.with(|c| c.borrow_mut().insert(key, context));
             }
         });
+        arm(app, &label, "allow a query from the command line");
         match tokio::time::timeout(WAIT, rx).await {
             Ok(Ok(answer)) => answer,
             _ => Some(false),
         }
+    }
+
+    /// Put a Touch ID view in the panel's bottom right corner, in place of one there, and wait for
+    /// a finger: a yes goes to `touched`.
+    fn arm(app: &AppHandle, label: &str, reason: &'static str) {
+        let (app, label) = (app.clone(), label.to_string());
+        let _ = app.clone().run_on_main_thread(move || {
+            let Some(mtm) = MainThreadMarker::new() else { return };
+            // The panel may have closed since.
+            if !app.state::<AppState>().panels.0.lock().unwrap().contains_key(&label) {
+                return;
+            }
+            let Some(ns) = app.get_webview_window(&label).and_then(|w| w.ns_window().ok()) else { return };
+            // SAFETY: the window is open, and can close only on this thread; every AppKit object is
+            // used on the main thread.
+            unsafe {
+                let window = &*(ns as *const NSWindow);
+                let context = LAContext::new();
+                let view = LAAuthenticationView::initWithContext(LAAuthenticationView::alloc(mtm), &context);
+                if let Some(content) = window.contentView() {
+                    let size = content.frame().size;
+                    let flipped = content.isFlipped();
+                    let y = if flipped { size.height - MARGIN - TOUCH } else { MARGIN };
+                    view.setFrame(NSRect::new(NSPoint::new(size.width - MARGIN - TOUCH, y), NSSize::new(TOUCH, TOUCH)));
+                    // It stays in the corner when the panel grows.
+                    let top = if flipped {
+                        NSAutoresizingMaskOptions::ViewMinYMargin
+                    } else {
+                        NSAutoresizingMaskOptions::ViewMaxYMargin
+                    };
+                    view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin | top);
+                    content.addSubview(&view);
+                }
+                let (app, key) = (app.clone(), label.clone());
+                let reply = RcBlock::new(move |allowed: Bool, error: *mut NSError| {
+                    match decided(allowed.as_bool(), error.as_ref().map(|e| e.code())) {
+                        Some(true) => touched(&app, &key),
+                        other => give_to(&app, &key, other),
+                    }
+                });
+                context.evaluatePolicy_localizedReason_reply(
+                    LAPolicy::DeviceOwnerAuthentication,
+                    &NSString::from_str(reason),
+                    &reply,
+                );
+                if let Some((_, old)) = CONTEXTS.with(|c| c.borrow_mut().insert(label, (context, view))) {
+                    old.removeFromSuperview();
+                }
+            }
+        });
+    }
+
+    /// Touch ID said yes: the query may run. After Show Data First it runs now instead, the panel
+    /// shows its result, and Touch ID asks again.
+    fn touched(app: &AppHandle, label: &str) {
+        let state = app.state::<AppState>();
+        let mut panels = state.panels.0.lock().unwrap();
+        let Some(panel) = panels.get_mut(label) else { return };
+        // Not asked to show the data first, or already shown.
+        let Some(stages) = panel.stages.clone() else { return give(&panel.answer, Some(true)) };
+        let Some(show) = panel.show.take() else { return give(&panel.answer, Some(true)) };
+        drop(panels);
+        let (tx, rx) = oneshot::channel();
+        if show.try_send(tx).is_err() {
+            return;
+        }
+        let _ = stages.send(Stage::Running);
+        let key = label.to_string();
+        // While it runs there is nothing to touch.
+        let _ = app.run_on_main_thread(move || {
+            if let Some((_, view)) = CONTEXTS.with(|c| c.borrow_mut().remove(&key)) {
+                view.removeFromSuperview();
+            }
+        });
+        let (app, label) = (app.clone(), label.to_string());
+        tauri::async_runtime::spawn(async move {
+            // No result: the command went away, and the panel with it.
+            let Ok(result) = rx.await else { return };
+            let (output, error) = match result {
+                Ok(output) => (Some(output), None),
+                Err(e) => (None, Some(e)),
+            };
+            // Room for the rows; an error fits as it is.
+            if let Some(window) = app.get_webview_window(&label).filter(|_| output.is_some()) {
+                let _ = window.set_resizable(true);
+                let _ = window.set_min_size(Some(LogicalSize::new(WIDTH, HEIGHT)));
+                let _ = window.set_size(LogicalSize::new(DATA_WIDTH, DATA_HEIGHT));
+                let _ = window.center();
+            }
+            let _ = stages.send(Stage::Shown { output, error });
+            // A finger still on the sensor is not a second yes.
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            arm(&app, &label, "send a query's result to the command line");
+        });
     }
 
     /// Touch ID's answer: yes, no (the person cancelled or Denied, or the finger didn't match), or
@@ -347,12 +474,10 @@ mod panel {
 
     /// Deny: answer no, and stop waiting for Touch ID.
     pub fn deny(app: &AppHandle, label: &str) {
-        if let Some((_, answer)) = app.state::<AppState>().panels.0.lock().unwrap().get(label) {
-            give(answer, Some(false));
-        }
+        give_to(app, label, Some(false));
         let label = label.to_string();
         let _ = app.run_on_main_thread(move || {
-            if let Some(context) = CONTEXTS.with(|c| c.borrow_mut().remove(&label)) {
+            if let Some((context, _)) = CONTEXTS.with(|c| c.borrow_mut().remove(&label)) {
                 // SAFETY: the context is used on the main thread.
                 unsafe { context.invalidate() };
             }

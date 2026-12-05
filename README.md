@@ -80,7 +80,7 @@ connection is tagged with its environment so you always know where you are.
 **Command line**
 - [`1client`](#command-line) runs SQL on your saved connections from a terminal and prints JSON.
   Passwords, SSH tunnels and approvals stay in the app. Each connection is Off, Allowed, or asks for
-  Touch ID (or your Mac password) before every query.
+  Touch ID (or your Mac password) before every query, and can show you the rows before they are sent.
 
 **Stay safe**
 - Environment tags (Local, Staging, Production, or your own) with colors on every connection tab.
@@ -218,9 +218,11 @@ password).
 A connection can be used only when you open it to the command line: edit it and set **Command line**
 to *Allowed*, or *Ask each time*. With *Ask each time*, every query waits for you: a panel comes up
 with the app that asks (Terminal, your editor, …), the connection, the database and the query, and
-you confirm with Touch ID or press Deny. Queries that arrive together are asked one after another.
-Without Touch ID at hand, macOS asks for your password instead. New connections start *Off*. *Read-only session* applies to the command line too; *Ask
-before running writes* is for the app. Queries from the command line are kept in the connection's
+you confirm with Touch ID or press Deny. For a query that only reads, **Show Data First** runs it
+after Touch ID and shows you the rows; a second Touch ID sends exactly those rows, and Deny sends
+nothing. Queries that arrive together are asked one after another. Without Touch ID at hand, macOS
+asks for your password instead. New connections start *Off*. *Read-only session* applies to the
+command line too; *Ask before running writes* is for the app. Queries from the command line are kept in the connection's
 history, marked *command line*. If the app isn't running, `1client` starts it in the background.
 
 `1client help` is the complete manual: the commands, the JSON they print, and the exit codes.

@@ -1,8 +1,9 @@
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { mockInvoke } from "./mock";
 import type {
   AppError,
   ApprovalRequest,
+  ApprovalStage,
   Canvas,
   ConnectionProfile,
   EnvironmentDef,
@@ -50,6 +51,9 @@ export const api = {
   approvalRequest: (label: string) => call<ApprovalRequest | null>("approval_request", { label }),
   /** The approval panel's Deny. */
   denyApproval: (label: string) => call<void>("deny_approval", { label }),
+  /** The approval panel's Show Data First: after Touch ID the query runs; `onStage` hears when, and its result. */
+  showApprovalData: (label: string, onStage: (stage: ApprovalStage) => void) =>
+    call<void>("show_approval_data", { label, onStage: isTauri() ? new Channel(onStage) : { onmessage: onStage } }),
   /** The server's SSH key changed and the user confirmed it: remove the old key (ssh-keygen -R), keep this one. */
   replaceHostKey: (host: string, port: number, key: string) => call<void>("replace_host_key", { host, port, key }),
   openSession: (profileId: string) => call<SessionInfo>("open_session", { profileId }),

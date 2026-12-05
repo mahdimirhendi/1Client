@@ -272,6 +272,13 @@ fn deny_approval(app: AppHandle, label: String) {
     cli::approve::deny(&app, &label);
 }
 
+/// The approval panel's Show Data First: after Touch ID the query runs, and `on_stage` hears when
+/// and what it returned.
+#[tauri::command]
+fn show_approval_data(app: AppHandle, label: String, on_stage: tauri::ipc::Channel<cli::approve::Stage>) {
+    cli::approve::show_first(&app, &label, on_stage);
+}
+
 /// The server's key changed and the user confirmed it was expected: forget the old key, keep the new one.
 #[tauri::command]
 async fn replace_host_key(host: String, port: u16, key: String) -> CmdResult<()> {
@@ -579,6 +586,7 @@ pub fn run() {
             list_databases,
             approval_request,
             deny_approval,
+            show_approval_data,
             replace_host_key,
             open_session,
             session_databases,

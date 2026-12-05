@@ -33,7 +33,7 @@ export function SqlView({
       setLong(el.scrollHeight > el.clientHeight + 1);
     }
     measure();
-  }, [all, open]);
+  }, [all, open, lines]);
   const toggle = () => {
     setOpen(!open);
     onOpen?.(!open);

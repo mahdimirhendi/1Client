@@ -128,11 +128,14 @@ by a command-line tool.
   waits for the person at the Mac (`cli/approve.rs`), one request at a time. A panel window shows
   the app the command runs in (found from the socket's peer process up to its `.app`), the
   connection, the database and the query, with Deny and LocalAuthentication's embedded Touch ID
-  view. macOS takes Touch ID only for the app in front, so the panel brings 1Client forward, and
-  afterwards gives the front back to the app that had it. When the Mac has no Touch ID at hand, or
-  macOS doesn't let 1Client come forward, the system's device owner prompt (Touch ID, or the
-  password) asks instead, naming the connection and showing the query: a plain process can show it
-  any time, so the app runs a copy of its executable as one (`--confirm`), which exits with the
+  view. For a query that only reads (the check that asks before writes), Show Data First makes the
+  next Touch ID run it instead: the request's own task runs it in the command line's session while
+  the panel waits, the panel shows the rows, and a second Touch ID sends that same result, so the
+  query runs once. macOS takes Touch ID only for the app in front, so the panel brings 1Client
+  forward, and afterwards gives the front back to the app that had it. When the Mac has no Touch ID
+  at hand, or macOS doesn't let 1Client come forward, the system's device owner prompt (Touch ID, or
+  the password) asks instead, naming the connection and showing the query: a plain process can show
+  it any time, so the app runs a copy of its executable as one (`--confirm`), which exits with the
   answer. A command that goes away withdraws its request: the panel closes, or that process ends.
   Results become JSON in `ResultSet::to_json`, typed by column type. When the app isn't running, the
   command starts it with `--background`, which leaves the window hidden until the Dock icon is
@@ -159,6 +162,8 @@ by a command-line tool.
   saved password file; *Ask each time* needs the person at the Mac for every query. The approval
   shows the query as it will run: characters that change how text shows without showing themselves
   (direction overrides, zero-width spaces) appear as their code, so a query can't be disguised.
+  Show Data First needs Touch ID too, so a program that can press buttons in other apps can't run
+  a query, or read its rows off the panel, on its own.
 - SSL mode `require` encrypts without verifying the certificate (libpq semantics); "Verify certificate"
   checks the chain and host name and should be used wherever possible.
 - "Read-only session" and "Ask before running writes" are safety nets against mistakes, not

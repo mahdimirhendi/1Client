@@ -2,6 +2,7 @@
 // and screenshots. Never used inside the Tauri app. All data is made up.
 import type {
   AppError,
+  ApprovalStage,
   Canvas,
   ColumnMeta,
   ConnectionProfile,
@@ -424,6 +425,26 @@ const canvases = new Map<string, Canvas[]>();
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** What the approval panel's query returns: open proposals over 10,000, largest first. */
+function proposals(): QueryOutput {
+  const columns: ColumnMeta[] = [
+    { name: "name", typeName: "varchar" },
+    { name: "stage", typeName: "varchar" },
+    { name: "amount", typeName: "decimal" },
+    { name: "company", typeName: "varchar" },
+    { name: "activities", typeName: "bigint" },
+  ];
+  const deals = ["Annual renewal", "Fleet tracking rollout", "Warehouse expansion", "Analytics add-on", "Support upgrade", "Team seats"];
+  const rows = Array.from({ length: 20 }, (_, i) => [
+    `${deals[i % deals.length]} ${2026 + (i % 2)}`,
+    "proposal",
+    (98_400 - i * 4_150).toFixed(2),
+    COMPANIES[(i * 5) % COMPANIES.length],
+    String(3 + ((i * 7) % 11)),
+  ]);
+  return { sets: [{ columns, rows, rowCount: 20, truncated: false }], elapsedMs: 38 };
+}
+
 export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   await sleep(120);
   switch (cmd) {
@@ -531,12 +552,26 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
         database: "crm",
         engine: "MySQL",
         environment: "Staging",
-        sql: "with open_deals as (select * from deals where closed_at is null) select d.name, d.stage, d.amount, c.name as company, count(a.id) as activities from open_deals d join companies c on c.id = d.company_id left join activities a on a.deal_id = d.id where d.stage = 'proposal' and d.amount > 10000 and c.country in ('NL', 'DE') group by d.id, c.name having count(a.id) > 2 order by d.amount desc limit 20;",
+        // `?window=approve-write` asks about a write, which can't be shown first.
+        sql: String(args.label).includes("write")
+          ? "update deals set stage = 'won', closed_at = now() where id = 4182;"
+          : "with open_deals as (select * from deals where closed_at is null) select d.name, d.stage, d.amount, c.name as company, count(a.id) as activities from open_deals d join companies c on c.id = d.company_id left join activities a on a.deal_id = d.id where d.stage = 'proposal' and d.amount > 10000 and c.country in ('NL', 'DE') group by d.id, c.name having count(a.id) > 2 order by d.amount desc limit 20;",
         requester: "Terminal",
         requesterIcon: null,
       } as T;
     case "deny_approval":
       return undefined as T;
+    case "show_approval_data": {
+      // Touch ID, then the query. `?window=approve-fail` gets an error instead of rows.
+      const onStage = (args.onStage as { onmessage: (stage: ApprovalStage) => void }).onmessage;
+      const error = "Unknown column 'd.closed_at' in 'where clause'";
+      setTimeout(() => onStage({ stage: "running" }), 1000);
+      setTimeout(() => {
+        if (String(args.label).includes("fail")) onStage({ stage: "shown", output: null, error });
+        else onStage({ stage: "shown", output: proposals(), error: null });
+      }, 1600);
+      return undefined as T;
+    }
     case "replace_host_key":
       rebuiltReplaced = true;
       return undefined as T;

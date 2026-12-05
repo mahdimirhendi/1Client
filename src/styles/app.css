@@ -596,7 +596,13 @@ body.canvas-grabbing, body.canvas-grabbing * { cursor: grabbing !important; }
 .approve.expanded .approve-apps { display: none; }
 .approve.expanded .approve-box { flex: 1; }
 .approve-foot { margin-top: auto; width: 100%; display: flex; align-items: center; gap: 10px; font-size: 14px; }
-.approve-touch { width: 34px; height: 34px; flex: none; }
+.approve-touch { width: 34px; height: 34px; flex: none; display: grid; place-items: center; }
+/* After Show Data First: the result under the query, and room for it. */
+.approve.shown .approve-apps { display: none; }
+.approve-data { flex: 1; }
+.approve-data.failed { flex: none; max-height: 40%; }
+.approve-data-bar { flex: none; display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: .5px solid var(--separator); font-size: var(--text-sm); }
+.approve-error { padding: 12px; overflow: auto; color: var(--error-text); font-size: var(--text-sm); white-space: pre-wrap; user-select: text; }
 
 /* SQL colors, for the editor and read-only SQL (src/lib/highlight.ts). */
 .syn-keyword { color: var(--syn-keyword); font-weight: 600; }

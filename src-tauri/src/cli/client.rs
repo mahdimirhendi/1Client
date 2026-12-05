@@ -33,7 +33,8 @@ JSON keep their type, decimals are strings. At most 10000 rows come back (a note
 so), so use LIMIT.
 
 On a connection with "ask": true, each query waits until the person at the Mac confirms it with
-Touch ID or their password. If they decline, nothing runs.
+Touch ID or their password, maybe after looking at its rows. If they decline, you get no result
+and nothing is changed.
 
 Exit codes: 0 done, 1 failed (the reason is on stderr), 2 wrong usage.
 

@@ -8,11 +8,11 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use oneclient_core::{CliAccess, ConnectionProfile, Engine, HistoryEntry, ResultSet, Session, TableInfo};
+use oneclient_core::{CliAccess, ConnectionProfile, Engine, HistoryEntry, QueryOutput, ResultSet, Session, TableInfo};
 use tauri::{AppHandle, Manager};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::Mutex;
+use tokio::sync::{mpsc, Mutex};
 use uuid::Uuid;
 
 use super::{approve, socket_path, Listed, Reply, Request};
@@ -24,8 +24,9 @@ const IDLE: Duration = Duration::from_secs(10 * 60);
 const MAX_REQUEST: u64 = 16 * 1024 * 1024;
 
 /// Asks the person at the Mac whether a query may run; the second value is the bundle path of the
-/// app the command runs in, for its icon.
-pub type Approve = dyn Fn(approve::Request, Option<String>) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync;
+/// app the command runs in, for its icon, and the third runs the query for Show Data First.
+pub type Approve =
+    dyn Fn(approve::Request, Option<String>, approve::Show) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync;
 
 /// Sessions the command line opened, by connection and database, reused while in use.
 #[derive(Default)]
@@ -60,7 +61,7 @@ pub fn start(app: AppHandle) {
         });
         let asking = app.clone();
         let approve: Arc<Approve> =
-            Arc::new(move |request, bundle| Box::pin(approve::ask(asking.clone(), request, bundle)));
+            Arc::new(move |request, bundle, show| Box::pin(approve::ask(asking.clone(), request, bundle, show)));
         loop {
             match listener.accept().await {
                 Ok((stream, _)) => {
@@ -149,6 +150,8 @@ async fn handle(
         Request::Query { connection, database, sql } => {
             let (profile, named) = find(state, &connection).await?;
             let database = database.or(named);
+            // The result Show Data First showed in the panel: allowed, the command gets this one.
+            let mut shown = None;
             if profile.cli == CliAccess::Ask {
                 let _ = send(out, &Reply::Status("Waiting for your approval in 1Client…".into())).await;
                 let (requester, bundle) = approve::requester(peer);
@@ -161,20 +164,46 @@ async fn handle(
                     requester,
                     requester_icon: None,
                 };
-                if !approve(request, bundle).await {
-                    return Err("Not approved, so the query did not run.".into());
+                let (show, mut asked) = mpsc::channel(1);
+                let mut approval = approve(request, bundle, show);
+                // Show Data First runs the query while the panel stays open, so Deny still works.
+                let mut running = std::pin::pin!(None);
+                let mut reply = None;
+                loop {
+                    tokio::select! {
+                        allowed = &mut approval => {
+                            if allowed {
+                                break;
+                            }
+                            return Err(match shown {
+                                Some(_) => "Not approved, so the result was not sent.".into(),
+                                None => "Not approved, so the query did not run.".into(),
+                            });
+                        }
+                        Some(to) = asked.recv(), if reply.is_none() && shown.is_none() => {
+                            let (profile, database, sql) = (&profile, database.clone(), &sql);
+                            // The panel shows its progress; the command keeps waiting for approval.
+                            let quiet = async move { run(state, profile, database, sql, &mut tokio::io::sink()).await };
+                            running.set(Some(quiet));
+                            reply = Some(to);
+                        }
+                        result = async { running.as_mut().as_pin_mut().unwrap().await }, if reply.is_some() => {
+                            running.set(None);
+                            if let Some(to) = reply.take() {
+                                let _ = to.send(result.clone());
+                            }
+                            shown = Some(result);
+                        }
+                    }
+                }
+                if let Some(rest) = running.as_mut().as_pin_mut() {
+                    shown = Some(rest.await);
                 }
             }
-            let session = session(state, &profile, database, out).await?;
-            let started = Instant::now();
-            let result = session.run(&sql, false).await;
-            // Kept in the connection's history, marked as run from the command line.
-            let mut entry = HistoryEntry::of_run(profile.id, &sql, started.elapsed().as_millis() as u64, &result);
-            entry.from_cli = true;
-            if let Err(e) = state.queries.lock().await.record(entry) {
-                tracing::warn!("query history not saved: {e}");
-            }
-            let output = result.map_err(|e| e.to_string())?;
+            let output = match shown {
+                Some(result) => result,
+                None => run(state, &profile, database, &sql, out).await,
+            }?;
             let notes = output
                 .sets
                 .iter()
@@ -187,6 +216,26 @@ async fn handle(
             Ok(Reply::Results { results: output.sets.iter().map(ResultSet::to_json).collect(), notes })
         }
     }
+}
+
+/// Run SQL in the command line's session, and keep it in the connection's history, marked as run
+/// from the command line.
+async fn run(
+    state: &AppState,
+    profile: &ConnectionProfile,
+    database: Option<String>,
+    sql: &str,
+    out: &mut (impl AsyncWrite + Unpin),
+) -> Result<QueryOutput, String> {
+    let session = session(state, profile, database, out).await?;
+    let started = Instant::now();
+    let result = session.run(sql, false).await;
+    let mut entry = HistoryEntry::of_run(profile.id, sql, started.elapsed().as_millis() as u64, &result);
+    entry.from_cli = true;
+    if let Err(e) = state.queries.lock().await.record(entry) {
+        tracing::warn!("query history not saved: {e}");
+    }
+    result.map_err(|e| e.to_string())
 }
 
 /// An environment's display name ("Production" for `production`).
@@ -320,11 +369,33 @@ mod tests {
         }
     }
 
-    fn yes(_: approve::Request, _: Option<String>) -> Pin<Box<dyn Future<Output = bool> + Send>> {
+    fn yes(_: approve::Request, _: Option<String>, _: approve::Show) -> Pin<Box<dyn Future<Output = bool> + Send>> {
         Box::pin(async { true })
     }
-    fn no(_: approve::Request, _: Option<String>) -> Pin<Box<dyn Future<Output = bool> + Send>> {
+    fn no(_: approve::Request, _: Option<String>, _: approve::Show) -> Pin<Box<dyn Future<Output = bool> + Send>> {
         Box::pin(async { false })
+    }
+
+    type Seen = Arc<std::sync::Mutex<Option<Result<QueryOutput, String>>>>;
+
+    /// Show Data First, then `allowed`; `seen` gets what the panel showed.
+    fn shown_first(
+        allowed: bool,
+        seen: Seen,
+    ) -> impl Fn(approve::Request, Option<String>, approve::Show) -> Pin<Box<dyn Future<Output = bool> + Send>> {
+        move |_, _, show| {
+            let seen = seen.clone();
+            Box::pin(async move {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                show.send(tx).await.unwrap();
+                *seen.lock().unwrap() = Some(rx.await.unwrap());
+                allowed
+            })
+        }
+    }
+
+    fn connecting(replies: &[Reply]) -> usize {
+        replies.iter().filter(|r| matches!(r, Reply::Status(s) if s.starts_with("Connecting"))).count()
     }
 
     /// Send a request through a real socket pair and collect every line the app writes.
@@ -384,6 +455,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn data_shown_first_is_what_the_command_gets() {
+        let dir = temp_dir();
+        let state = AppState::open(&dir).unwrap();
+        state.store.lock().await.upsert(profile("prod", CliAccess::Ask)).unwrap();
+        let sql = r#"{"cmd":"query","connection":"prod","sql":"SELECT 1"}"#;
+
+        // Nothing listens on port 1, so the panel shows why it couldn't connect. Allowed, the command
+        // gets that same answer without connecting again.
+        let seen = Seen::default();
+        let replies = ask(&state, sql, &shown_first(true, seen.clone())).await;
+        let Some(Err(shown)) = seen.lock().unwrap().clone() else { panic!("nothing shown") };
+        assert_eq!(error(&replies), shown);
+        assert_eq!(connecting(&replies), 0, "{replies:?}");
+
+        let denied = ask(&state, sql, &shown_first(false, Seen::default())).await;
+        assert_eq!(error(&denied), "Not approved, so the result was not sent.");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
     async fn a_command_that_goes_away_withdraws_its_request() {
         let dir = temp_dir();
         let state = AppState::open(&dir).unwrap();
@@ -398,7 +489,10 @@ mod tests {
             }
         }
         let (a, w) = (asked.clone(), withdrawn.clone());
-        let waiting = move |_: approve::Request, _: Option<String>| -> Pin<Box<dyn Future<Output = bool> + Send>> {
+        let waiting = move |_: approve::Request,
+                            _: Option<String>,
+                            _: approve::Show|
+              -> Pin<Box<dyn Future<Output = bool> + Send>> {
             let (a, w) = (a.clone(), Withdrawn(w.clone()));
             Box::pin(async move {
                 let _w = w;
@@ -446,7 +540,17 @@ mod tests {
         let Some(Reply::Results { results, notes }) = replies.last() else { panic!("{replies:?}") };
         assert_eq!(results, &[serde_json::json!([{"n": 1, "d": "2.50", "ok": true, "j": {"a": 1}, "nothing": null}])]);
         assert!(notes.is_empty());
-        assert!(replies.iter().any(|r| matches!(r, Reply::Status(s) if s.starts_with("Connecting"))));
+        assert_eq!(connecting(&replies), 1);
+
+        // Show Data First: the command gets the very rows the panel showed; the query ran once.
+        let seen = Seen::default();
+        let random = r#"{"cmd":"query","connection":"pg","sql":"SELECT random() AS r"}"#;
+        let Some(Reply::Results { results, .. }) = ask(&state, random, &shown_first(true, seen.clone())).await.pop()
+        else {
+            panic!()
+        };
+        let Some(Ok(output)) = seen.lock().unwrap().clone() else { panic!("nothing shown") };
+        assert_eq!(results, vec![output.sets[0].to_json()]);
 
         // The second query reuses the session.
         let again = ask(
@@ -455,7 +559,7 @@ mod tests {
             &yes,
         )
         .await;
-        assert!(!again.iter().any(|r| matches!(r, Reply::Status(s) if s.starts_with("Connecting"))), "{again:?}");
+        assert_eq!(connecting(&again), 0, "{again:?}");
         let Some(Reply::Results { results, .. }) = again.last() else { panic!("{again:?}") };
         assert_eq!(results, &[serde_json::json!([{"n": "2"}]), serde_json::json!({"rowCount": 0})]);
 
@@ -487,7 +591,7 @@ mod tests {
         );
 
         let history = state.queries.lock().await.history(p.id);
-        assert_eq!(history.len(), 5);
+        assert_eq!(history.len(), 6);
         assert!(history.iter().all(|e| e.from_cli));
         std::fs::remove_dir_all(dir).ok();
     }

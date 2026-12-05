@@ -189,7 +189,16 @@ function summary(doc: DocTab, set?: ResultSet) {
   return `${label}${set.truncated ? " (first 10,000 shown)" : ""} · ${doc.output.elapsedMs} ms`;
 }
 
-const ROW_H = 28;
+export const ROW_H = 28;
+
+/** Column widths in pixels, from the names, types and the first 200 values. */
+export function columnWidths(set: ResultSet): number[] {
+  return set.columns.map((c, ci) => {
+    let max = Math.max(c.name.length, (c.typeName ?? "").length);
+    for (let r = 0; r < Math.min(set.rows.length, 200); r++) max = Math.max(max, (set.rows[r][ci] ?? "NULL").length);
+    return Math.min(360, Math.max(80, max * 7.4 + 24));
+  });
+}
 
 /** A sort of the loaded rows. The name guards against a re-run that moved the column. */
 type LocalSort = { col: number; name: string; dir: SortDir };
@@ -304,15 +313,7 @@ function Grid({ conn, doc, set, setIdx }: { conn: ConnTab; doc: DocTab; set: Res
     return () => clearTimeout(t);
   }, [notice]);
 
-  const widths = useMemo(
-    () =>
-      set.columns.map((c, ci) => {
-        let max = Math.max(c.name.length, (c.typeName ?? "").length);
-        for (let r = 0; r < Math.min(set.rows.length, 200); r++) max = Math.max(max, (set.rows[r][ci] ?? "NULL").length);
-        return Math.min(360, Math.max(80, max * 7.4 + 24));
-      }),
-    [set],
-  );
+  const widths = useMemo(() => columnWidths(set), [set]);
   const template = `48px ${widths.map((w) => `${w}px`).join(" ")}`;
   const total = 48 + widths.reduce((a, b) => a + b, 0);
 
