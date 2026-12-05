@@ -5,10 +5,16 @@
 //! channel (the same thing OpenSSH `ProxyJump` does). The last session forwards a
 //! local port on 127.0.0.1 to the database host, so the drivers only ever see
 //! `127.0.0.1:<port>`.
+//!
+//! Sessions through the same hosts to the same database server share one tunnel (`shared`), the
+//! way OpenSSH's `ControlMaster` shares a connection: every tab, database and command-line session
+//! after the first opens without signing in again, which matters most with an agent like
+//! 1Password's that asks for approval and slows down apps that ask often.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::time::{Duration, Instant};
 
 use russh::client::{self, Handle};
 use russh::keys::{self, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
@@ -89,6 +95,39 @@ impl client::Handler for HostKeyCheck {
         *self.refusal.lock().unwrap() = Some(refusal);
         Ok(false)
     }
+}
+
+/// Open tunnels by chain and database server (`chain_key`). A tunnel closes when the last session
+/// using it does.
+type Slot = Arc<tokio::sync::Mutex<Weak<Tunnel>>>;
+static SHARED: LazyLock<Mutex<HashMap<String, Slot>>> = LazyLock::new(Default::default);
+
+/// Like `open`, but reuses the open tunnel of the same chain to the same database server. Sessions
+/// opening at the same time wait for one tunnel instead of each signing in.
+pub async fn shared(
+    hops: &[(SshHop, HopSecret)],
+    target_host: &str,
+    target_port: u16,
+    steps: &mut Steps,
+) -> Result<Arc<Tunnel>> {
+    let slot = {
+        let mut all = SHARED.lock().unwrap();
+        all.retain(|_, slot| slot.try_lock().map_or(true, |t| t.strong_count() > 0));
+        all.entry(chain_key(hops, target_host, target_port)).or_default().clone()
+    };
+    let mut slot = slot.lock().await;
+    if let Some(tunnel) = slot.upgrade().filter(|t| !t.is_closed()) {
+        return Ok(tunnel);
+    }
+    let tunnel = Arc::new(Box::pin(open(hops, target_host, target_port, steps)).await?);
+    *slot = Arc::downgrade(&tunnel);
+    Ok(tunnel)
+}
+
+/// What makes two tunnels the same: the hosts, users and sign-in methods, and the database server.
+fn chain_key(hops: &[(SshHop, HopSecret)], target_host: &str, target_port: u16) -> String {
+    let chain: Vec<_> = hops.iter().map(|(h, _)| (&h.host, h.port, &h.user, &h.auth)).collect();
+    serde_json::to_string(&(chain, target_host, target_port)).unwrap_or_default()
 }
 
 fn ssh_config() -> Arc<client::Config> {
@@ -297,20 +336,38 @@ async fn authenticate(handle: &mut Handle<HostKeyCheck>, hop: &SshHop, secret: &
                 None => keys::agent::client::AgentClient::connect_env().await,
             }
             .map_err(|e| Error::ssh(host, format!("SSH agent not reachable: {e}")))?;
-            let identities =
-                agent.request_identities().await.map_err(|e| Error::ssh(host, format!("SSH agent: {e}")))?;
-            if identities.is_empty() {
+            let started = Instant::now();
+            let mut keys: Vec<_> = agent
+                .request_identities()
+                .await
+                .map_err(|e| Error::ssh(host, format!("SSH agent: {e}")))?
+                .iter()
+                .map(|id| id.public_key().into_owned())
+                .collect();
+            if keys.is_empty() {
                 return Err(Error::ssh(host, "the SSH agent has no keys loaded"));
+            }
+            // The key this server took last time goes first: servers allow only a few tries.
+            let place = format!("{user}@{host}:{}", hop.port);
+            if let Some(known) = ACCEPTED.lock().unwrap().get(&place) {
+                if let Some(i) = keys.iter().position(|k| k == known) {
+                    keys[..=i].rotate_right(1);
+                }
             }
             let hash = handle_rsa_hash(handle).await;
             let mut ok = false;
-            for id in identities {
-                let key = id.public_key().into_owned();
+            for (tried, key) in keys.into_iter().enumerate() {
                 let res = handle
-                    .authenticate_publickey_with(user, key, hash, &mut agent)
+                    .authenticate_publickey_with(user, key.clone(), hash, &mut agent)
                     .await
                     .map_err(|e| Error::ssh(host, e))?;
                 if res.success() {
+                    tracing::info!(
+                        "signed in to {place} with agent key {} of the agent's keys in {:?}",
+                        tried + 1,
+                        started.elapsed()
+                    );
+                    ACCEPTED.lock().unwrap().insert(place, key);
                     ok = true;
                     break;
                 }
@@ -325,6 +382,9 @@ async fn authenticate(handle: &mut Handle<HostKeyCheck>, hop: &SshHop, secret: &
         Err(Error::ssh(host, format!("{user}@{host} rejected the credentials")))
     }
 }
+
+/// The agent key each server last accepted, by `user@host:port`.
+static ACCEPTED: LazyLock<Mutex<HashMap<String, keys::PublicKey>>> = LazyLock::new(Default::default);
 
 async fn handle_rsa_hash(handle: &Handle<HostKeyCheck>) -> Option<HashAlg> {
     handle.best_supported_rsa_hash().await.ok().flatten().flatten()

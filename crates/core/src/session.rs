@@ -95,7 +95,7 @@ impl Session {
 
     async fn connect(profile: &ConnectionProfile, secrets: &ProfileSecrets) -> Result<Live> {
         let mut steps = Steps::default();
-        Self::open_with(profile, secrets, &mut steps).await.map_err(|e| at_failed_step(e, &steps))
+        Self::open_with(profile, secrets, &mut steps, true).await.map_err(|e| at_failed_step(e, &steps))
     }
 
     /// The databases the server offers this user, for the connection form's Browse button: connect
@@ -103,7 +103,7 @@ impl Session {
     /// opened, the server's default one is used for the listing.
     pub async fn list_databases(profile: &ConnectionProfile, secrets: &ProfileSecrets) -> Result<Vec<String>> {
         let mut steps = Steps::default();
-        let tunnel = Self::reach(profile, secrets, &mut steps).await.map_err(|e| at_failed_step(e, &steps))?;
+        let tunnel = Self::reach(profile, secrets, &mut steps, true).await.map_err(|e| at_failed_step(e, &steps))?;
         let mut live = Self::sign_in(profile, secrets, &mut steps, tunnel.clone()).await;
         let fallback = match profile.engine {
             Engine::Postgres => "postgres",
@@ -118,13 +118,14 @@ impl Session {
         Ok(names(&live.db.run(db::databases_sql(profile.engine)).await?))
     }
 
-    /// Connect step by step, recording each one, then disconnect.
+    /// Connect step by step, recording each one, then disconnect. Opens its own tunnel, so every
+    /// step is tried even while the connection is open in a tab.
     pub async fn test(profile: ConnectionProfile, secrets: &ProfileSecrets) -> TestReport {
         let started = Instant::now();
         let plan = steps::plan(&profile);
         let hops = profile.network.active_hops().len();
         let mut steps = Steps::default();
-        let result = Self::open_with(&profile, secrets, &mut steps).await;
+        let result = Self::open_with(&profile, secrets, &mut steps, false).await;
         let elapsed_ms = started.elapsed().as_millis() as u64;
         match result {
             Ok(live) => TestReport {
@@ -142,16 +143,23 @@ impl Session {
         }
     }
 
-    async fn open_with(profile: &ConnectionProfile, secrets: &ProfileSecrets, steps: &mut Steps) -> Result<Live> {
-        let tunnel = Self::reach(profile, secrets, steps).await?;
+    async fn open_with(
+        profile: &ConnectionProfile,
+        secrets: &ProfileSecrets,
+        steps: &mut Steps,
+        share: bool,
+    ) -> Result<Live> {
+        let tunnel = Self::reach(profile, secrets, steps, share).await?;
         Self::sign_in(profile, secrets, steps, tunnel).await
     }
 
-    /// Reach the database server: open the SSH tunnel, or check that it answers directly.
+    /// Reach the database server: open the SSH tunnel (`share`: or use the open one of the same
+    /// chain), or check that the server answers directly.
     async fn reach(
         profile: &ConnectionProfile,
         secrets: &ProfileSecrets,
         steps: &mut Steps,
+        share: bool,
     ) -> Result<Option<Arc<Tunnel>>> {
         if profile.host.trim().is_empty() {
             return Err(Error::Config("Enter the database host first".into()));
@@ -182,7 +190,11 @@ impl Session {
         } else {
             // Boxed, like the drivers below: these futures are large, and nested they could overflow a
             // worker thread's stack in debug builds.
-            Ok(Some(Arc::new(Box::pin(tunnel::open(&hops, &profile.host, profile.port, steps)).await?)))
+            let (host, port) = (profile.host.as_str(), profile.port);
+            Ok(Some(match share {
+                true => Box::pin(tunnel::shared(&hops, host, port, steps)).await?,
+                false => Arc::new(Box::pin(tunnel::open(&hops, host, port, steps)).await?),
+            }))
         }
     }
 
@@ -258,13 +270,9 @@ impl Session {
     pub async fn use_database(&self, name: &str) -> Result<SessionInfo> {
         {
             let _one = self.reconnecting.lock().await;
-            let current = self.current();
             let target = ConnectionProfile { database: name.into(), ..self.profile.clone() };
             let mut steps = Steps::default();
-            let opened = match current.tunnel.clone().filter(|t| !t.is_closed()) {
-                Some(tunnel) => Self::sign_in(&target, &self.secrets, &mut steps, Some(tunnel)).await,
-                None => Self::open_with(&target, &self.secrets, &mut steps).await,
-            };
+            let opened = Self::open_with(&target, &self.secrets, &mut steps, true).await;
             let fresh = opened.map_err(|e| at_failed_step(e, &steps))?;
             *self.database.lock().unwrap() = name.into();
             *self.live.lock().unwrap() = Arc::new(fresh);

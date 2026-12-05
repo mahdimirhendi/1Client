@@ -5,6 +5,7 @@
 //! ONECLIENT_TEST_MYSQL="127.0.0.1:3306:app:secret:shop" \
 //! ONECLIENT_TEST_SSH="me@127.0.0.1:22" ONECLIENT_TEST_SSH_KEY=~/.ssh/id_ed25519 ONECLIENT_TEST_SSH_KEY_PASS= \
 //! ONECLIENT_TEST_SSH2="other@127.0.0.1:22" ONECLIENT_TEST_SSH2_PASSWORD=secret \
+//! ONECLIENT_TEST_SSH_AGENT=$SSH_AUTH_SOCK \
 //! cargo test -p oneclient-core --test live -- --ignored --nocapture
 //! ```
 //!
@@ -12,13 +13,14 @@
 //! keys to ~/.ssh/known_hosts (and replace a test server's key that changed), so only point them
 //! at machines you trust, or run them with `HOME` set to a scratch directory.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use oneclient_core::secrets::{HopSecret, ProfileSecrets};
 use oneclient_core::*;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
 use uuid::Uuid;
 
 struct Db {
@@ -136,6 +138,41 @@ impl Proxy {
         self.cut.store(true, Ordering::SeqCst);
         self.epoch.send_modify(|e| *e += 1);
     }
+}
+
+/// An SSH agent socket in front of `agent` that counts the signatures asked of it, like the
+/// approvals 1Password's agent would ask for.
+async fn counting_agent(agent: &str, signs: Arc<AtomicUsize>) -> String {
+    // Unix socket paths are short; the temporary folder can be too long for one.
+    let path = format!("/tmp/oneclient-agent-{}.sock", std::process::id());
+    let _ = std::fs::remove_file(&path);
+    let listener = UnixListener::bind(&path).unwrap();
+    let agent = agent.to_string();
+    tokio::spawn(async move {
+        while let Ok((client, _)) = listener.accept().await {
+            let (agent, signs) = (agent.clone(), signs.clone());
+            tokio::spawn(async move {
+                let (mut from_client, mut to_client) = client.into_split();
+                let (mut from_agent, mut to_agent) = UnixStream::connect(&agent).await.unwrap().into_split();
+                tokio::spawn(async move { tokio::io::copy(&mut from_agent, &mut to_client).await });
+                // Messages are a 4-byte length, then the type; 13 asks for a signature.
+                let mut len = [0u8; 4];
+                while from_client.read_exact(&mut len).await.is_ok() {
+                    let mut body = vec![0u8; u32::from_be_bytes(len) as usize];
+                    if from_client.read_exact(&mut body).await.is_err() {
+                        break;
+                    }
+                    if body.first() == Some(&13) {
+                        signs.fetch_add(1, Ordering::SeqCst);
+                    }
+                    if to_agent.write_all(&len).await.is_err() || to_agent.write_all(&body).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    path
 }
 
 /// The server's id for the session's connection (Postgres backend pid, MySQL connection id).
@@ -568,6 +605,42 @@ async fn reconnects_after_sleep() {
     eprintln!("found the dead connection and opened a new one in {:?}", started.elapsed());
     assert_ne!(out.sets[0].rows[0][0].as_deref(), Some(first.as_str()));
     assert!(s.take_reconnected());
+}
+
+/// Sessions through the same SSH hosts share one connection: the agent signs once for all of them
+/// (with 1Password's agent, one approval), and again only after the last one closed.
+#[tokio::test]
+#[ignore]
+async fn sessions_share_one_ssh_sign_in() {
+    let Some(d) = db_env("ONECLIENT_TEST_PG") else { return eprintln!("skip: ONECLIENT_TEST_PG") };
+    let Ok(agent) = std::env::var("ONECLIENT_TEST_SSH_AGENT") else {
+        return eprintln!("skip: ONECLIENT_TEST_SSH_AGENT");
+    };
+    let signs = Arc::new(AtomicUsize::new(0));
+    let socket = counting_agent(&agent, signs.clone()).await;
+    let Some(hop) = hop_env("ONECLIENT_TEST_SSH", SshAuth::Agent { socket: Some(socket.clone()) }) else { return };
+    let secrets = ProfileSecrets { db_password: Some(d.password.clone()), ..Default::default() };
+    let net = Network { mode: NetworkMode::SshTunnel, hops: vec![hop] };
+    let p = profile(Engine::Postgres, &d, SslMode::Prefer, net);
+    replace_changed_key(&p.network.hops[0], &d).await;
+    signs.store(0, Ordering::SeqCst);
+
+    // Two tabs at once, a switch to another database and the form's Browse: one sign-in.
+    let (a, b) = tokio::join!(open_ssh(p.clone(), &secrets), open_ssh(p.clone(), &secrets));
+    b.use_database("postgres").await.unwrap();
+    assert!(!Session::list_databases(&p, &secrets).await.unwrap().is_empty());
+    assert_ne!(connection_id(&a).await, connection_id(&b).await, "each tab has its own database session");
+    assert_eq!(signs.load(Ordering::SeqCst), 1);
+
+    // Test Connection tries every step, sign-in included.
+    assert!(Session::test(p.clone(), &secrets).await.ok);
+    assert_eq!(signs.load(Ordering::SeqCst), 2);
+
+    // Once every session closed, the connection is gone too.
+    drop((a, b));
+    let _c = open_ssh(p, &secrets).await;
+    assert_eq!(signs.load(Ordering::SeqCst), 3);
+    let _ = std::fs::remove_file(socket);
 }
 
 /// The SSH connection drops (another network, the server restarted): the tunnel is opened again.

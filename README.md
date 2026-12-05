@@ -29,6 +29,8 @@ connection is tagged with its environment so you always know where you are.
 - PostgreSQL 12+, MySQL 5.7 / 8.x and MariaDB, with TLS (disable, prefer, require, or verify certificate).
 - **Direct**, **SSH tunnel** or **bastion chain** (any number of jump hosts, like OpenSSH `ProxyJump`).
   Each hop signs in with the SSH agent (including 1Password's agent), a key file or a password.
+  Tabs, databases and command-line queries on the same server share one SSH connection, so the
+  agent is asked once, not for every tab.
 - **Stays connected.** After sleep or a network change, the connection and its SSH tunnel are opened
   again by themselves before your next statement runs. A query that was cut off runs again; a write
   is never sent twice.

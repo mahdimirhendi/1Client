@@ -44,6 +44,12 @@ by a command-line tool.
   the last hop is asked to reach the database once, so a wrong database address fails at the right
   step. The last session then forwards a random local port on `127.0.0.1` to the database, and the
   driver connects there. TLS still uses the real host name, so certificates verify through a tunnel.
+  Sessions through the same hops to the same database server share one tunnel (`tunnel::shared`,
+  like OpenSSH's `ControlMaster`); it closes with the last of them. Every tab, database and
+  command-line session after the first opens without signing in again, which matters with agents
+  that ask for approval or slow down apps that ask often, like 1Password's. Of an agent's keys, the
+  one a server accepted last is offered first. "Test Connection" opens its own tunnel, so it still
+  tries every step.
 - **Host keys.** Checked against `~/.ssh/known_hosts` with OpenSSH rules: hashed hosts, `[host]:port`,
   wildcards, negation and `@revoked`. A host is trusted when any matching line has the same key. A
   host seen for the first time is trusted and added to the file, like `ssh -o
