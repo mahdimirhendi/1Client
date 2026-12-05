@@ -40,6 +40,8 @@ struct AppState {
     startup_problems: std::sync::Mutex<Vec<String>>,
     /// Sessions the `1client` command opened.
     cli: cli::server::CliSessions,
+    /// Approval panels open for command-line queries.
+    panels: cli::approve::Panels,
 }
 
 /// What the window gets for each received link. Never contains the password.
@@ -73,6 +75,7 @@ impl AppState {
             last_link: Default::default(),
             startup_problems: std::sync::Mutex::new(startup_problems),
             cli: Default::default(),
+            panels: Default::default(),
         })
     }
 
@@ -255,6 +258,18 @@ async fn list_databases(
 ) -> CmdResult<Vec<String>> {
     let merged = state.secrets.merged(&profile, &secrets.unwrap_or_default()).await?;
     Session::list_databases(&profile, &merged).await
+}
+
+/// What an approval panel shows; the panel asks with its window label.
+#[tauri::command]
+fn approval_request(state: State<'_, AppState>, label: String) -> Option<cli::approve::Request> {
+    state.panels.request(&label)
+}
+
+/// The approval panel's Deny.
+#[tauri::command]
+fn deny_approval(app: AppHandle, label: String) {
+    cli::approve::deny(&app, &label);
 }
 
 /// The server's key changed and the user confirmed it was expected: forget the old key, keep the new one.
@@ -562,6 +577,8 @@ pub fn run() {
             reveal_secret,
             test_connection,
             list_databases,
+            approval_request,
+            deny_approval,
             replace_host_key,
             open_session,
             session_databases,

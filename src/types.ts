@@ -47,6 +47,19 @@ export interface ConnectionProfile {
 
 export type CliAccess = "off" | "allowed" | "ask";
 
+/** A query from the `1client` command waiting in an approval panel. */
+export interface ApprovalRequest {
+  connection: string;
+  database: string;
+  /** "PostgreSQL" or "MySQL". */
+  engine: string;
+  environment: string;
+  sql: string;
+  /** The app the command runs in ("Terminal"), and its icon as a data URL. */
+  requester: string | null;
+  requesterIcon: string | null;
+}
+
 /** One saved secret of a connection, for the show-password button. */
 export type SecretField = { kind: "db" } | { kind: "hopPassword"; hopId: string } | { kind: "hopPassphrase"; hopId: string };
 

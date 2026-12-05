@@ -23,8 +23,9 @@ const IDLE: Duration = Duration::from_secs(10 * 60);
 /// Longest request read, SQL included.
 const MAX_REQUEST: u64 = 16 * 1024 * 1024;
 
-/// Asks the person at the Mac whether SQL may run: (connection, database, SQL) → allowed.
-pub type Approve = dyn Fn(String, String, String) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync;
+/// Asks the person at the Mac whether a query may run; the second value is the bundle path of the
+/// app the command runs in, for its icon.
+pub type Approve = dyn Fn(approve::Request, Option<String>) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync;
 
 /// Sessions the command line opened, by connection and database, reused while in use.
 #[derive(Default)]
@@ -57,8 +58,9 @@ pub fn start(app: AppHandle) {
                 pruning.state::<AppState>().cli.prune().await;
             }
         });
+        let asking = app.clone();
         let approve: Arc<Approve> =
-            Arc::new(|connection, database, sql| Box::pin(approve::ask(connection, database, sql)));
+            Arc::new(move |request, bundle| Box::pin(approve::ask(asking.clone(), request, bundle)));
         loop {
             match listener.accept().await {
                 Ok((stream, _)) => {
@@ -90,13 +92,14 @@ fn bind(path: &Path) -> std::io::Result<UnixListener> {
 /// Read one request, answer it, close. When the command goes away first (Ctrl-C), the work stops
 /// there, and an approval it was waiting for is withdrawn.
 pub(crate) async fn serve(stream: UnixStream, state: &AppState, approve: &Approve) {
+    let peer = stream.peer_cred().ok().and_then(|c| c.pid());
     let (read, mut write) = stream.into_split();
     let mut read = BufReader::new(read.take(MAX_REQUEST));
     let mut line = String::new();
     let reply = match read.read_line(&mut line).await {
         Ok(_) => match serde_json::from_str::<Request>(&line) {
             Ok(request) => tokio::select! {
-                reply = handle(state, request, approve, &mut write) => reply.unwrap_or_else(Reply::Error),
+                reply = handle(state, request, approve, peer, &mut write) => reply.unwrap_or_else(Reply::Error),
                 () = gone(&mut read) => return,
             },
             Err(e) => Reply::Error(format!("1Client didn't understand the request: {e}")),
@@ -118,10 +121,12 @@ pub(crate) async fn send(out: &mut (impl AsyncWrite + Unpin), reply: &Reply) -> 
     out.write_all(&line).await
 }
 
+/// `peer`: the process id of the command, to name the app it runs in.
 async fn handle(
     state: &AppState,
     request: Request,
     approve: &Approve,
+    peer: Option<i32>,
     out: &mut (impl AsyncWrite + Unpin),
 ) -> Result<Reply, String> {
     match request {
@@ -145,9 +150,18 @@ async fn handle(
             let (profile, named) = find(state, &connection).await?;
             let database = database.or(named);
             if profile.cli == CliAccess::Ask {
-                let _ = send(out, &Reply::Status("Waiting for Touch ID or your password…".into())).await;
-                let target = database.clone().unwrap_or_else(|| profile.database.clone());
-                if !approve(profile.name.clone(), target, sql.clone()).await {
+                let _ = send(out, &Reply::Status("Waiting for your approval in 1Client…".into())).await;
+                let (requester, bundle) = approve::requester(peer);
+                let request = approve::Request {
+                    connection: profile.name.clone(),
+                    database: database.clone().unwrap_or_else(|| profile.database.clone()),
+                    engine: oneclient_core::steps::engine_name(profile.engine).into(),
+                    environment: environment_name(state, &profile.environment).await,
+                    sql: sql.clone(),
+                    requester,
+                    requester_icon: None,
+                };
+                if !approve(request, bundle).await {
                     return Err("Not approved, so the query did not run.".into());
                 }
             }
@@ -173,6 +187,12 @@ async fn handle(
             Ok(Reply::Results { results: output.sets.iter().map(ResultSet::to_json).collect(), notes })
         }
     }
+}
+
+/// An environment's display name ("Production" for `production`).
+async fn environment_name(state: &AppState, id: &str) -> String {
+    let environments = state.environments.lock().await;
+    environments.list().iter().find(|e| e.id == id).map_or(id.to_string(), |e| e.name.clone())
 }
 
 /// The connections open to the command line, with their environment's name.
@@ -300,10 +320,10 @@ mod tests {
         }
     }
 
-    fn yes(_: String, _: String, _: String) -> Pin<Box<dyn Future<Output = bool> + Send>> {
+    fn yes(_: approve::Request, _: Option<String>) -> Pin<Box<dyn Future<Output = bool> + Send>> {
         Box::pin(async { true })
     }
-    fn no(_: String, _: String, _: String) -> Pin<Box<dyn Future<Output = bool> + Send>> {
+    fn no(_: approve::Request, _: Option<String>) -> Pin<Box<dyn Future<Output = bool> + Send>> {
         Box::pin(async { false })
     }
 
@@ -356,7 +376,7 @@ mod tests {
         state.store.lock().await.upsert(p.clone()).unwrap();
 
         let replies = ask(&state, r#"{"cmd":"query","connection":"prod","sql":"DELETE FROM orders"}"#, &no).await;
-        assert!(matches!(&replies[0], Reply::Status(s) if s.contains("Touch ID")), "{replies:?}");
+        assert!(matches!(&replies[0], Reply::Status(s) if s.contains("approval")), "{replies:?}");
         assert!(error(&replies).contains("Not approved"));
         assert!(state.cli.0.lock().await.is_empty(), "no session was opened");
         assert!(state.queries.lock().await.history(p.id).is_empty(), "nothing ran");
@@ -378,7 +398,7 @@ mod tests {
             }
         }
         let (a, w) = (asked.clone(), withdrawn.clone());
-        let waiting = move |_: String, _: String, _: String| -> Pin<Box<dyn Future<Output = bool> + Send>> {
+        let waiting = move |_: approve::Request, _: Option<String>| -> Pin<Box<dyn Future<Output = bool> + Send>> {
             let (a, w) = (a.clone(), Withdrawn(w.clone()));
             Box::pin(async move {
                 let _w = w;

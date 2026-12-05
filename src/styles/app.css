@@ -579,3 +579,36 @@ body.canvas-grabbing, body.canvas-grabbing * { cursor: grabbing !important; }
 .scope-extra { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; font-size: var(--text-sm); color: var(--label-secondary); }
 .scope-extra .fill-field { width: 220px; }
 .scope-root { max-width: 240px; height: 24px; }
+
+/* Approval panel for queries from the 1client command. The native Touch ID view is placed by the
+   app 22px from the bottom right corner, 34px square: .approve-touch keeps that spot free. */
+.approve { box-sizing: border-box; height: 100vh; display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 34px 22px 22px; background: var(--bg-window); color: var(--label); }
+.approve-title { margin: 0; font-size: 21px; font-weight: 600; }
+.approve-apps { display: flex; align-items: center; margin-top: 4px; }
+.approve-app { width: 64px; height: 64px; border-radius: 15px; }
+.approve-terminal { display: flex; align-items: center; justify-content: center; background: #2b2b2e; color: #e8e8ea; font: 600 22px var(--font-mono); box-shadow: 0 0 0 .5px var(--separator-strong); }
+.approve-link { position: relative; width: 70px; height: 2px; background: var(--separator-strong); }
+.approve-check { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 22px; height: 22px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: var(--success); color: #fff; font-size: 12px; font-weight: 700; }
+.approve-ask { margin: 0; font-size: 15px; text-align: center; }
+.approve-box { width: 100%; min-height: 0; display: flex; flex-direction: column; border-radius: 10px; background: var(--bg-card); box-shadow: 0 0 0 .5px var(--separator-strong); overflow: hidden; }
+.approve-place { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: .5px solid var(--separator); min-width: 0; }
+.approve-box .sql-view { flex: 1; min-height: 0; }
+.approve.expanded .approve-apps { display: none; }
+.approve.expanded .approve-box { flex: 1; }
+.approve-foot { margin-top: auto; width: 100%; display: flex; align-items: center; gap: 10px; font-size: 14px; }
+.approve-touch { width: 34px; height: 34px; flex: none; }
+
+/* SQL colors, for the editor and read-only SQL (src/lib/highlight.ts). */
+.syn-keyword { color: var(--syn-keyword); font-weight: 600; }
+.syn-function { color: var(--syn-function); }
+.syn-string { color: var(--syn-string); }
+.syn-number { color: var(--syn-number); }
+.syn-comment { color: var(--syn-comment); font-style: italic; }
+.syn-param { color: var(--syn-param); }
+
+/* Read-only SQL; folded, its last shown line fades out above "Show the whole query". */
+.sql-view { display: flex; flex-direction: column; min-height: 0; }
+.sql-view pre { min-height: 0; margin: 0; padding: 10px 12px; overflow: auto; font-size: var(--text-sm); line-height: var(--editor-line-height); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.sql-view:not(.open) pre { max-height: calc(var(--sql-lines) * var(--editor-line-height) + 20px); overflow: hidden; }
+.sql-view.folded pre { mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); }
+.sql-view-more { align-self: flex-start; flex: none; margin: 2px 12px 10px; }

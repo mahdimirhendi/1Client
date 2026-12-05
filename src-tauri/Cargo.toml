@@ -35,8 +35,14 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Touch ID (or the Mac password) to approve command-line queries.
 block2 = "0.6"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSError"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSError", "NSGeometry", "objc2-core-foundation"] }
 objc2-local-authentication = { version = "0.3", default-features = false, features = ["std", "block2", "LAContext"] }
+objc2-local-authentication-embedded-ui = { version = "0.3", default-features = false, features = ["std", "LAAuthenticationView", "objc2-app-kit"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+  "std", "libc", "NSApplication", "NSBitmapImageRep", "NSButton", "NSControl", "NSGraphicsContext", "NSImage", "NSImageRep",
+  "NSResponder", "NSRunningApplication", "NSView", "NSWindow", "NSWorkspace", "objc2-core-foundation", "objc2-core-graphics",
+] }
+libc = "0.2"
 
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }

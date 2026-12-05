@@ -2,6 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { mockInvoke } from "./mock";
 import type {
   AppError,
+  ApprovalRequest,
   Canvas,
   ConnectionProfile,
   EnvironmentDef,
@@ -45,6 +46,10 @@ export const api = {
   /** The databases the server offers, connecting with the form's values (the Browse button). */
   listDatabases: (profile: ConnectionProfile, secrets?: SecretsInput) =>
     call<string[]>("list_databases", { profile, secrets }),
+  /** What an approval panel shows, by its window label. */
+  approvalRequest: (label: string) => call<ApprovalRequest | null>("approval_request", { label }),
+  /** The approval panel's Deny. */
+  denyApproval: (label: string) => call<void>("deny_approval", { label }),
   /** The server's SSH key changed and the user confirmed it: remove the old key (ssh-keygen -R), keep this one. */
   replaceHostKey: (host: string, port: number, key: string) => call<void>("replace_host_key", { host, port, key }),
   openSession: (profileId: string) => call<SessionInfo>("open_session", { profileId }),

@@ -525,6 +525,18 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
     case "save_environments":
       environments = args.list as typeof environments;
       return environments as T;
+    case "approval_request":
+      return {
+        connection: "test-crm",
+        database: "crm",
+        engine: "MySQL",
+        environment: "Staging",
+        sql: "with open_deals as (select * from deals where closed_at is null) select d.name, d.stage, d.amount, c.name as company, count(a.id) as activities from open_deals d join companies c on c.id = d.company_id left join activities a on a.deal_id = d.id where d.stage = 'proposal' and d.amount > 10000 and c.country in ('NL', 'DE') group by d.id, c.name having count(a.id) > 2 order by d.amount desc limit 20;",
+        requester: "Terminal",
+        requesterIcon: null,
+      } as T;
+    case "deny_approval":
+      return undefined as T;
     case "replace_host_key":
       rebuiltReplaced = true;
       return undefined as T;

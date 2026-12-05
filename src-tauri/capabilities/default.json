@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Permissions for the main window",
-  "windows": ["main"],
+  "description": "Permissions for the main window and the command line's approval panels",
+  "windows": ["main", "approve-*"],
   "permissions": ["core:default", "core:window:allow-start-dragging", "dialog:allow-open", "clipboard-manager:allow-read-text", "clipboard-manager:allow-write-text"]
 }

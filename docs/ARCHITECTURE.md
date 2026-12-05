@@ -124,12 +124,15 @@ by a command-line tool.
   result of SQL; `name/database` picks another database on the server. The app looks up
   the saved connection, refuses it unless its *Command line* setting allows it, and runs the SQL in a
   session it keeps per connection and database for ten idle minutes. A connection set to *Ask each
-  time* waits for the person at the Mac, with LocalAuthentication's device owner check (Touch ID, or
-  the password) naming the connection and showing the query. macOS shows that prompt for an app only
-  while it is in front, and lets no app come to the front by itself, but a plain process can show it
-  any time: so for each query the app runs a copy of its executable as one (`--confirm`), which shows
-  the prompt and exits with the answer. A command that goes away ends that process, and the prompt
-  with it. Results
+  time* waits for the person at the Mac (`cli/approve.rs`). A panel window shows the app the command
+  runs in (found from the socket's peer process up to its `.app`), the connection, the database and
+  the query, with Deny and LocalAuthentication's embedded Touch ID view. macOS takes Touch ID only
+  for the app in front, so the panel brings 1Client forward, and afterwards gives the front back to
+  the app that had it. When the Mac has no Touch ID at hand, or macOS doesn't let 1Client come
+  forward, the system's device owner prompt (Touch ID, or the password) asks instead, naming the
+  connection and showing the query: a plain process can show it any time, so the app runs a copy of
+  its executable as one (`--confirm`), which exits with the answer. A command that goes away
+  withdraws its request: the panel closes, or that process ends. Results
   become JSON in `ResultSet::to_json`, typed by column type. When the app isn't running, the command
   starts it with `--background`, which leaves the window hidden until the Dock icon is clicked.
 - **Links.** `oneclient://open?url=…` and plain database URLs open a temporary connection, kept in
@@ -165,5 +168,5 @@ by a command-line tool.
 - `cargo test --workspace` runs the Rust unit tests.
 - `crates/core/tests/live.rs` runs against real PostgreSQL, MySQL and SSH servers; it is ignored by
   default and configured with environment variables listed at the top of the file.
-- `npm run check` type-checks the UI and runs the predictor, sorting, SQL and diagram checks.
+- `npm run check` type-checks the UI and runs the predictor, sorting, SQL, diagram and SQL layout checks.
 - `npm run dev` runs the UI in a browser against `src/mock.ts`, a small in-memory backend with made-up data.

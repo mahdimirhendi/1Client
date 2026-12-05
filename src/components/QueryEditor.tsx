@@ -3,7 +3,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab, selectAll, toggle
 import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import { format as formatSql } from "sql-formatter";
 import { MySQL, PostgreSQL, sql } from "@codemirror/lang-sql";
-import { bracketMatching, HighlightStyle, indentOnInput, syntaxHighlighting } from "@codemirror/language";
+import { bracketMatching, indentOnInput, syntaxHighlighting } from "@codemirror/language";
 import { Compartment, EditorState, RangeSetBuilder, StateEffect, StateField } from "@codemirror/state";
 import {
   Decoration,
@@ -21,10 +21,10 @@ import {
   type DecorationSet,
   type ViewUpdate,
 } from "@codemirror/view";
-import { tags as t } from "@lezer/highlight";
 import { useEffect, useRef } from "react";
 import { create } from "zustand";
 import { copyText, pasteText } from "../lib/clipboard";
+import { sqlHighlighter } from "../lib/highlight";
 import { smartComplete, smartSource } from "../lib/smartComplete";
 import { splitStatements, statementAt } from "../lib/sql";
 import { showToast } from "../lib/toast";
@@ -79,15 +79,6 @@ const errorMark = StateField.define<DecorationSet>({
   },
   provide: (f) => EditorView.decorations.from(f),
 });
-
-const highlight = HighlightStyle.define([
-  { tag: t.keyword, color: "var(--syn-keyword)", fontWeight: "600" },
-  { tag: [t.typeName, t.standard(t.name)], color: "var(--syn-function)" },
-  { tag: [t.string, t.special(t.string)], color: "var(--syn-string)" },
-  { tag: [t.number, t.bool, t.null], color: "var(--syn-number)" },
-  { tag: [t.lineComment, t.blockComment, t.comment], color: "var(--syn-comment)", fontStyle: "italic" },
-  { tag: t.special(t.name), color: "var(--syn-param)" },
-]);
 
 const theme = EditorView.theme({
   "&": { height: "100%", fontSize: "13px", backgroundColor: "var(--bg-window)" },
@@ -280,7 +271,7 @@ export function QueryEditor({ conn, doc }: { conn: ConnTab; doc: DocTab }) {
         autocompletion({ icons: false, override: [smartSource(() => schemaRef.current, () => dialectOf(conn.profile.engine))] }),
         smartComplete(() => schemaRef.current),
         EditorView.contentAttributes.of({ spellcheck: "false", autocorrect: "off", autocapitalize: "off", "data-gramm": "false" }),
-        syntaxHighlighting(highlight),
+        syntaxHighlighting(sqlHighlighter),
         language.current.of(sql({ dialect: dialectOf(conn.profile.engine), upperCaseKeywords: true })),
         activeStatement,
         keymap.of([

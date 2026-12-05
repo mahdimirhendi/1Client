@@ -21,7 +21,8 @@
     "check:sort": "node --experimental-strip-types src/lib/sort.check.ts",
     "check:sql": "node --experimental-strip-types src/lib/sql.check.ts",
     "check:diagram": "node --experimental-strip-types src/lib/diagram.check.ts",
-    "check": "npm run typecheck && npm run check:predict && npm run check:sort && npm run check:sql && npm run check:diagram",
+    "check:highlight": "node --experimental-strip-types src/lib/highlight.check.ts",
+    "check": "npm run typecheck && npm run check:predict && npm run check:sort && npm run check:sql && npm run check:diagram && npm run check:highlight",
     "tauri": "tauri",
     "app": "tauri build --bundles app && rm -rf /Applications/1Client.app && cp -R target/release/bundle/macos/1Client.app /Applications/ && echo '1Client installed in /Applications'",
     "dmg": "tauri build --bundles dmg"

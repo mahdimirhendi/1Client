@@ -216,9 +216,10 @@ password).
 ```
 
 A connection can be used only when you open it to the command line: edit it and set **Command line**
-to *Allowed*, or *Ask each time*. With *Ask each time*, every query waits for you to confirm it with
-Touch ID, or your Mac password where there is no Touch ID, in a prompt that shows the connection and
-the query. New connections start *Off*. *Read-only session* applies to the command line too; *Ask
+to *Allowed*, or *Ask each time*. With *Ask each time*, every query waits for you: a panel comes up
+with the app that asks (Terminal, your editor, …), the connection, the database and the query, and
+you confirm with Touch ID or press Deny. Without Touch ID at hand, macOS asks for your password
+instead. New connections start *Off*. *Read-only session* applies to the command line too; *Ask
 before running writes* is for the app. Queries from the command line are kept in the connection's
 history, marked *command line*. If the app isn't running, `1client` starts it in the background.
 
@@ -287,7 +288,7 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 npm install
 npm run tauri dev   # the app, with hot reload
 npm run dev         # only the UI, in a browser, against a made-up backend (src/mock.ts)
-npm run check       # TypeScript, predictor, sorting, SQL and diagram checks
+npm run check       # TypeScript, predictor, sorting, SQL, diagram and SQL layout checks
 cargo test --workspace
 ```
 
