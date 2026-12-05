@@ -218,8 +218,8 @@ password).
 A connection can be used only when you open it to the command line: edit it and set **Command line**
 to *Allowed*, or *Ask each time*. With *Ask each time*, every query waits for you: a panel comes up
 with the app that asks (Terminal, your editor, …), the connection, the database and the query, and
-you confirm with Touch ID or press Deny. Without Touch ID at hand, macOS asks for your password
-instead. New connections start *Off*. *Read-only session* applies to the command line too; *Ask
+you confirm with Touch ID or press Deny. Queries that arrive together are asked one after another.
+Without Touch ID at hand, macOS asks for your password instead. New connections start *Off*. *Read-only session* applies to the command line too; *Ask
 before running writes* is for the app. Queries from the command line are kept in the connection's
 history, marked *command line*. If the app isn't running, `1client` starts it in the background.
 

@@ -122,20 +122,21 @@ by a command-line tool.
   (`src-tauri/src/cli/`). It holds no secrets: it sends one JSON request per connection to a Unix
   socket in the app's data folder (`cli.sock`, mode `600`) and prints the answer: the connections, a
   server's databases, a database's tables (the sidebar's introspection, as compact JSON), or the
-  result of SQL; `name/database` picks another database on the server. The app looks up
-  the saved connection, refuses it unless its *Command line* setting allows it, and runs the SQL in a
-  session it keeps per connection and database for ten idle minutes. A connection set to *Ask each
-  time* waits for the person at the Mac (`cli/approve.rs`). A panel window shows the app the command
-  runs in (found from the socket's peer process up to its `.app`), the connection, the database and
-  the query, with Deny and LocalAuthentication's embedded Touch ID view. macOS takes Touch ID only
-  for the app in front, so the panel brings 1Client forward, and afterwards gives the front back to
-  the app that had it. When the Mac has no Touch ID at hand, or macOS doesn't let 1Client come
-  forward, the system's device owner prompt (Touch ID, or the password) asks instead, naming the
-  connection and showing the query: a plain process can show it any time, so the app runs a copy of
-  its executable as one (`--confirm`), which exits with the answer. A command that goes away
-  withdraws its request: the panel closes, or that process ends. Results
-  become JSON in `ResultSet::to_json`, typed by column type. When the app isn't running, the command
-  starts it with `--background`, which leaves the window hidden until the Dock icon is clicked.
+  result of SQL; `name/database` picks another database on the server. The app looks up the saved
+  connection, refuses it unless its *Command line* setting allows it, and runs the SQL in a session
+  it keeps per connection and database for ten idle minutes. A connection set to *Ask each time*
+  waits for the person at the Mac (`cli/approve.rs`), one request at a time. A panel window shows
+  the app the command runs in (found from the socket's peer process up to its `.app`), the
+  connection, the database and the query, with Deny and LocalAuthentication's embedded Touch ID
+  view. macOS takes Touch ID only for the app in front, so the panel brings 1Client forward, and
+  afterwards gives the front back to the app that had it. When the Mac has no Touch ID at hand, or
+  macOS doesn't let 1Client come forward, the system's device owner prompt (Touch ID, or the
+  password) asks instead, naming the connection and showing the query: a plain process can show it
+  any time, so the app runs a copy of its executable as one (`--confirm`), which exits with the
+  answer. A command that goes away withdraws its request: the panel closes, or that process ends.
+  Results become JSON in `ResultSet::to_json`, typed by column type. When the app isn't running, the
+  command starts it with `--background`, which leaves the window hidden until the Dock icon is
+  clicked.
 - **Links.** `oneclient://open?url=…` and plain database URLs open a temporary connection, kept in
   memory with its password until the user saves it. Links are never logged and parse errors never
   contain the password.
@@ -155,7 +156,9 @@ by a command-line tool.
   when its tab is closed.
 - The `1client` command reaches only connections opened to it, through a socket only the current user
   can open. Any program running as that user can use an *Allowed* connection, the way it could use a
-  saved password file; *Ask each time* needs the person at the Mac for every query.
+  saved password file; *Ask each time* needs the person at the Mac for every query. The approval
+  shows the query as it will run: characters that change how text shows without showing themselves
+  (direction overrides, zero-width spaces) appear as their code, so a query can't be disguised.
 - SSL mode `require` encrypts without verifying the certificate (libpq semantics); "Verify certificate"
   checks the chain and host name and should be used wherever possible.
 - "Read-only session" and "Ask before running writes" are safety nets against mistakes, not

@@ -14,11 +14,28 @@ export const sqlHighlighter = tagHighlighter([
 
 const parse = (sql: string, engine: Engine) => (engine === "mysql" ? MySQL : PostgreSQL).language.parser.parse(sql);
 
-/** Lines of highlighted SQL, each a list of [text, class] pieces ("" for plain text). */
-export function highlightSql(sql: string, engine: Engine): [string, string][][] {
+/** Characters that change how the text around them shows without showing themselves: direction
+ * marks and overrides, zero-width spaces. Split out so they can be shown by their code. */
+const HIDDEN = /([\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff])/;
+const code = (c: string) => `<U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}>`;
+
+/** Lines of highlighted SQL, each a list of [text, class] pieces ("" for plain text). Invisible
+ * characters show as their code (`syn-hidden`), so the SQL can't look unlike what runs. Past
+ * `colored` characters the text stays plain, so a very long query still shows at once. */
+export function highlightSql(sql: string, engine: Engine, colored = 20_000): [string, string][][] {
   const lines: [string, string][][] = [[]];
-  const put = (text: string, cls: string) => lines[lines.length - 1].push([text, cls]);
-  highlightCode(sql, parse(sql, engine), sqlHighlighter, put, () => lines.push([]));
+  const put = (text: string, cls: string) =>
+    text.split(HIDDEN).forEach((part, i) => {
+      if (part) lines[lines.length - 1].push(i % 2 ? [code(part), "syn-hidden"] : [part, cls]);
+    });
+  // Not between the two halves of a character.
+  const cut = /[\ud800-\udbff]/.test(sql[colored - 1] ?? "") ? colored - 1 : colored;
+  const head = sql.slice(0, cut);
+  highlightCode(head, parse(head, engine), sqlHighlighter, put, () => lines.push([]));
+  sql.slice(cut).split("\n").forEach((text, i) => {
+    if (i) lines.push([]);
+    put(text, "");
+  });
   return lines;
 }
 

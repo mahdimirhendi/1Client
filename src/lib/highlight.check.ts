@@ -27,4 +27,15 @@ assert.equal(colored.length, 2);
 assert.deepEqual(colored[0].filter(([, cls]) => cls), [["select", "syn-keyword"], ["'x'", "syn-string"], ["1", "syn-number"]]);
 assert.equal(colored.flat().map(([text]) => text).join(""), "select 'x', 1from t");
 
+// Invisible characters that could disguise the query show by their code.
+const disguised = highlightSql("select 1 -- \u202e;2 tceles\n", "postgres");
+assert.deepEqual(disguised[0].find(([, cls]) => cls === "syn-hidden"), ["<U+202E>", "syn-hidden"]);
+assert.ok(!disguised.flat().some(([text]) => text.includes("\u202e")));
+
+// A very long query shows whole, colored only at the start.
+const long = highlightSql(`select 1;\n${"select 'x';\n".repeat(3000)}`, "postgres", 100);
+assert.equal(long.length, 3002);
+assert.equal(long.flat().map(([text]) => text).join("").length, 9 + 11 * 3000);
+assert.deepEqual(long.at(-2), [["select 'x';", ""]]);
+
 console.log("highlight checks passed");

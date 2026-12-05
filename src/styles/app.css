@@ -605,10 +605,12 @@ body.canvas-grabbing, body.canvas-grabbing * { cursor: grabbing !important; }
 .syn-number { color: var(--syn-number); }
 .syn-comment { color: var(--syn-comment); font-style: italic; }
 .syn-param { color: var(--syn-param); }
+/* An invisible character in read-only SQL, shown by its code. */
+.syn-hidden { padding: 0 3px; border-radius: 3px; background: var(--error-bg); color: var(--error-text); font-size: .85em; }
 
-/* Read-only SQL; folded, its last shown line fades out above "Show the whole query". */
+/* Read-only SQL; with more below, the last shown line fades out. */
 .sql-view { display: flex; flex-direction: column; min-height: 0; }
 .sql-view pre { min-height: 0; margin: 0; padding: 10px 12px; overflow: auto; font-size: var(--text-sm); line-height: var(--editor-line-height); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .sql-view:not(.open) pre { max-height: calc(var(--sql-lines) * var(--editor-line-height) + 20px); overflow: hidden; }
-.sql-view.folded pre { mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); }
+.sql-view.below pre { mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); }
 .sql-view-more { align-self: flex-start; flex: none; margin: 2px 12px 10px; }

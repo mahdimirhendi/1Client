@@ -57,8 +57,13 @@ impl Panels {
     }
 }
 
+/// Requests are asked one at a time; the others wait their turn. Touch ID answers one at a time,
+/// and two panels would cover each other.
+static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Ask the person at the Mac whether the query may run. `bundle`: the requester's app bundle.
 pub async fn ask(app: AppHandle, request: Request, bundle: Option<String>) -> bool {
+    let _turn = TURN.lock().await;
     #[cfg(target_os = "macos")]
     if let Some(answer) = panel::ask(&app, request.clone(), bundle).await {
         return answer;
@@ -89,7 +94,24 @@ pub fn prompt() -> Option<i32> {
 
 /// What the system prompt says after "1Client is trying to".
 fn reason(r: &Request) -> String {
-    let flat = r.sql.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Characters that change how the text around them shows without showing themselves (direction
+    // overrides, zero-width spaces) show by their code, so the query can't look unlike what runs.
+    let flat: String = r
+        .sql
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .map(|c| match c {
+            '\u{061c}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{feff}' => format!("<U+{:04X}>", c as u32),
+            c => c.to_string(),
+        })
+        .collect();
     let shown = match flat.char_indices().nth(300) {
         Some((cut, _)) => format!("{}…", &flat[..cut]),
         None => flat,
@@ -406,6 +428,9 @@ mod tests {
             Request { connection: "prod".into(), sql: format!("SELECT {}", "x, ".repeat(200)), ..Default::default() };
         assert!(reason(&long).ends_with('…'));
         assert!(reason(&long).starts_with("run a query on prod from the command line: SELECT x,"));
+        let disguised =
+            Request { connection: "prod".into(), sql: "SELECT 1 -- \u{202e};2 TCELES".into(), ..Default::default() };
+        assert!(reason(&disguised).ends_with("SELECT 1 -- <U+202E>;2 TCELES"));
     }
 
     #[cfg(target_os = "macos")]
