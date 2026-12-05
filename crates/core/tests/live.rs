@@ -666,6 +666,35 @@ async fn reconnects_when_the_ssh_connection_drops() {
     assert!(s.take_reconnected());
 }
 
+/// After sleep an SSH connection can look open for a minute while it carries nothing. It isn't
+/// shared then: the tab that finds its connection dead, and the next tab, get a new one. Takes over
+/// 30 seconds.
+#[tokio::test]
+#[ignore]
+async fn a_dead_ssh_connection_is_not_shared() {
+    let Some(d) = db_env("ONECLIENT_TEST_PG") else { return eprintln!("skip: ONECLIENT_TEST_PG") };
+    let Ok(key) = std::env::var("ONECLIENT_TEST_SSH_KEY") else { return eprintln!("skip: ONECLIENT_TEST_SSH_KEY") };
+    let Some(mut hop) = hop_env("ONECLIENT_TEST_SSH", SshAuth::KeyFile { path: key }) else { return };
+    let proxy = Proxy::start(&hop.host, hop.port, 62223).await;
+    (hop.host, hop.port) = ("127.0.0.1".into(), proxy.port);
+    let mut secrets = ProfileSecrets { db_password: Some(d.password.clone()), ..Default::default() };
+    let pass = std::env::var("ONECLIENT_TEST_SSH_KEY_PASS").ok().filter(|p| !p.is_empty());
+    secrets.hops.insert(hop.id, HopSecret { password: None, key_passphrase: pass });
+    let net = Network { mode: NetworkMode::SshTunnel, hops: vec![hop] };
+    let p = profile(Engine::Postgres, &d, SslMode::Prefer, net);
+    let a = open_ssh(p.clone(), &secrets).await;
+    let first = connection_id(&a).await;
+
+    proxy.freeze();
+    tokio::time::sleep(Duration::from_secs(31)).await;
+    let started = Instant::now();
+    assert_ne!(connection_id(&a).await, first);
+    eprintln!("found the dead tunnel and opened a new one in {:?}", started.elapsed());
+    assert!(a.take_reconnected());
+    let b = open_ssh(p, &secrets).await;
+    assert_ne!(connection_id(&b).await, connection_id(&a).await);
+}
+
 /// The form lists the databases (also when the one typed there doesn't exist), and an open session
 /// switches between them: it stays in the new one after a reconnect, and a failed switch changes nothing.
 async fn databases_list_and_switch(engine: Engine, var: &str) {

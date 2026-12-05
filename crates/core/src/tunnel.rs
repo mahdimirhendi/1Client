@@ -27,6 +27,8 @@ use crate::steps::{label, Steps};
 use crate::{Error, Result, SshAuth, SshHop};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a shared tunnel gets to answer a ping before a new one is opened instead.
+const PING_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// An open tunnel. Dropping it closes the listener and every SSH session.
 pub struct Tunnel {
@@ -39,6 +41,14 @@ impl Tunnel {
     /// An SSH session of the chain has ended (keepalives went unanswered, or the server closed it).
     pub fn is_closed(&self) -> bool {
         self.sessions.iter().any(|s| s.is_closed())
+    }
+
+    /// The chain still carries traffic: its last host answers a ping in time. After sleep a dead
+    /// tunnel can look open until its keepalives run out, a minute or more.
+    async fn answers(&self) -> bool {
+        let Some(last) = self.sessions.last() else { return false };
+        let pinged = tokio::time::timeout(PING_TIMEOUT, last.send_ping()).await;
+        matches!(pinged, Ok(Ok(()))) && !self.is_closed()
     }
 }
 
@@ -102,8 +112,8 @@ impl client::Handler for HostKeyCheck {
 type Slot = Arc<tokio::sync::Mutex<Weak<Tunnel>>>;
 static SHARED: LazyLock<Mutex<HashMap<String, Slot>>> = LazyLock::new(Default::default);
 
-/// Like `open`, but reuses the open tunnel of the same chain to the same database server. Sessions
-/// opening at the same time wait for one tunnel instead of each signing in.
+/// Like `open`, but reuses the open tunnel of the same chain to the same database server when it
+/// still answers. Sessions opening at the same time wait for one tunnel instead of each signing in.
 pub async fn shared(
     hops: &[(SshHop, HopSecret)],
     target_host: &str,
@@ -117,7 +127,10 @@ pub async fn shared(
     };
     let mut slot = slot.lock().await;
     if let Some(tunnel) = slot.upgrade().filter(|t| !t.is_closed()) {
-        return Ok(tunnel);
+        if tunnel.answers().await {
+            return Ok(tunnel);
+        }
+        tracing::info!("an SSH tunnel stopped answering; opening a new one");
     }
     let tunnel = Arc::new(Box::pin(open(hops, target_host, target_port, steps)).await?);
     *slot = Arc::downgrade(&tunnel);
